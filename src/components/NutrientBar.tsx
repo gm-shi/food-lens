@@ -15,7 +15,7 @@ export default function NutrientBar({ target, value, compact = false }: { target
       <div className="flex items-baseline justify-between gap-3 text-sm">
         <span>
           {t(`n.${key}` as TKey)}
-          {kind === 'limit' && <span className="ml-1 text-xs text-muted">{t('n.limit')}</span>}
+          {kind === 'limit' && <span className="ml-1 text-xs text-muted">{t(target.reference ? 'n.reference' : 'n.limit')}</span>}
         </span>
         <span className={`tabular-nums ${alert ? 'text-warn' : ''}`}>
           {fmt(key, value)} <span className="text-muted">/ {fmt(key, target.value)} {unit}</span>

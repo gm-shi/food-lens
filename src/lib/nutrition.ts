@@ -1,5 +1,6 @@
 import type { FoodItem, Supplement } from './db';
 import { addNutrients, NUTRIENT_KEYS, roundNutrient, zeroNutrients, type Nutrients } from './nutrients';
+import { KJ_PER_G } from './nrvHealth';
 
 export function totals(items: FoodItem[], supplements: Supplement[] = []): Nutrients {
   const t = zeroNutrients();
@@ -20,6 +21,19 @@ export function rescale(basis: FoodItem, grams: number): FoodItem {
   if (basis.grams <= 0) return { ...basis, grams: g };
   const r = g / basis.grams;
   const out = { ...basis, grams: g };
-  for (const k of NUTRIENT_KEYS) out[k] = roundNutrient(k, basis[k] * r);
+  // A nutrient the item has no value for (logged before it was estimated) stays unknown rather than becoming NaN.
+  for (const k of NUTRIENT_KEYS) if (typeof basis[k] === 'number') out[k] = roundNutrient(k, basis[k] * r);
   return out;
+}
+
+/** Share of energy from protein, carbohydrate and fat in whole percent (Food Standards Code energy factors), or null when nothing was eaten. */
+export function macroShares(t: Pick<Nutrients, 'protein' | 'carbs' | 'fat'>): { protein: number; carbs: number; fat: number } | null {
+  const p = t.protein * KJ_PER_G.protein;
+  const c = t.carbs * KJ_PER_G.carbs;
+  const f = t.fat * KJ_PER_G.fat;
+  const sum = p + c + f;
+  if (!(sum > 0)) return null;
+  const protein = Math.round((100 * p) / sum);
+  const carbs = Math.round((100 * c) / sum);
+  return { protein, carbs, fat: Math.max(0, 100 - protein - carbs) };
 }

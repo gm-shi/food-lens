@@ -1,5 +1,6 @@
 import type { Lang } from '../i18n';
 import type { WeeklyResult } from './api';
+import type { Mode } from './settings';
 
 const KEY = 'food-lens:weekly';
 const KEEP = 12;
@@ -36,16 +37,24 @@ function read(): Store {
   }
 }
 
-/** The written summary for the week starting on `start`, if one was saved. */
-export function loadWeekly(start: string): WeeklyText | null {
-  const w = read()[start];
+/**
+ * Each mode keeps its own summary of a week, so one written by the pregnancy helper is never shown in health
+ * mode or the other way round. Pregnancy keeps the plain week key that summaries saved before health mode have.
+ */
+function slotOf(start: string, mode: Mode): string {
+  return mode === 'health' ? `${start}|health` : start;
+}
+
+/** The summary written in this mode for the week starting on `start`, if one was saved. */
+export function loadWeekly(start: string, mode: Mode): WeeklyText | null {
+  const w = read()[slotOf(start, mode)];
   return w && typeof w.summary === 'string' && Array.isArray(w.focus) && typeof w.at === 'number' ? w : null;
 }
 
-export function saveWeekly(start: string, text: Omit<WeeklyText, 'at'>): void {
+export function saveWeekly(start: string, mode: Mode, text: Omit<WeeklyText, 'at'>): void {
   try {
     const s = read();
-    s[start] = { ...text, at: Date.now() };
+    s[slotOf(start, mode)] = { ...text, at: Date.now() };
     // Keep the most recently written weeks, so looking back at an old week does not evict it at once.
     const keys = Object.keys(s).sort((a, b) => (s[b].at ?? 0) - (s[a].at ?? 0));
     for (const k of keys.slice(KEEP)) delete s[k];

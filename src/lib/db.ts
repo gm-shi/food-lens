@@ -1,5 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
-import { NUTRIENT_KEYS, type Nutrients } from './nutrients';
+import { LATER_KEYS, NUTRIENT_KEYS, type Nutrients } from './nutrients';
 
 export type Confidence = 'low' | 'medium' | 'high';
 /** How an item's amount is measured: grams, or millilitres for drinks and liquid foods. */
@@ -92,7 +92,8 @@ db.version(2)
         const items = Array.isArray(m.items) ? (m.items as Record<string, unknown>[]) : [];
         m.items = items.map((it) => {
           const out: Record<string, unknown> = { name: it.name, grams: it.grams, confidence: it.confidence ?? 'medium' };
-          for (const k of NUTRIENT_KEYS) out[k] = typeof it[k] === 'number' ? it[k] : 0;
+          // Saturated fat, sugars and sodium came later: a v1 meal has no value for them, which is not zero.
+          for (const k of NUTRIENT_KEYS) if (!LATER_KEYS.includes(k)) out[k] = typeof it[k] === 'number' ? it[k] : 0;
           if (typeof it.calories === 'number' && !it.energy) out.energy = it.calories;
           return out;
         });

@@ -27,11 +27,15 @@ type Effort = 'low' | 'medium' | 'high';
 type Slot = 'breakfast' | 'lunch' | 'snack' | 'dinner';
 const SLOTS = new Set<string>(['breakfast', 'lunch', 'snack', 'dinner']);
 
-const NUTRIENT_KEYS = ['energy', 'protein', 'carbs', 'fat', 'fiber', 'calcium', 'iron', 'folate', 'vitC', 'vitA', 'dha', 'iodine', 'vitD', 'caffeine'] as const;
-const UNITS: Record<(typeof NUTRIENT_KEYS)[number], string> = {
+const NUTRIENT_KEYS = ['energy', 'protein', 'carbs', 'fat', 'fiber', 'calcium', 'iron', 'folate', 'vitC', 'vitA', 'dha', 'iodine', 'vitD', 'caffeine', 'satFat', 'sugars', 'sodium'] as const;
+type NutrientKey = (typeof NUTRIENT_KEYS)[number];
+const UNITS: Record<NutrientKey, string> = {
   energy: 'kcal', protein: 'g', carbs: 'g', fat: 'g', fiber: 'g', calcium: 'mg', iron: 'mg', folate: 'µg DFE',
   vitC: 'mg', vitA: 'µg RE', dha: 'mg omega-3', iodine: 'µg', vitD: 'µg', caffeine: 'mg',
+  satFat: 'g saturated fat', sugars: 'g total sugars', sodium: 'mg sodium',
 };
+/** Nutrients to stay under rather than reach. Caffeine is one in both modes; the other three only have targets in health mode. */
+const LIMIT_KEYS = new Set<NutrientKey>(['caffeine', 'satFat', 'sugars', 'sodium']);
 
 const FoodItem = z.object({
   name: z.string().describe('Short name of the food or drink, in the requested language'),
@@ -51,6 +55,9 @@ const FoodItem = z.object({
   iodine: z.number().describe('µg'),
   vitD: z.number().describe('µg vitamin D'),
   caffeine: z.number().describe('mg caffeine'),
+  satFat: z.number().describe('g saturated fat (part of fat)'),
+  sugars: z.number().describe('g total sugars, natural and added together (part of carbs)'),
+  sodium: z.number().describe('mg sodium, including salt, soy sauce, stock and other salty seasonings used in cooking'),
   confidence: z.enum(['low', 'medium', 'high']).describe('How sure you are about the identification and portion'),
 });
 
@@ -80,6 +87,9 @@ const Label = z.object({
   iodine: z.number().describe('µg per daily dose'),
   vitD: z.number().describe('µg per daily dose (IU ÷ 40)'),
   caffeine: z.number(),
+  satFat: z.number().describe('g saturated fat per daily dose or serve, 0 if not listed'),
+  sugars: z.number().describe('g sugars per daily dose or serve, 0 if not listed'),
+  sodium: z.number().describe('mg sodium per daily dose or serve, 0 if not listed'),
   readable: z.boolean().describe('false if the photo does not show a readable supplement or nutrition label'),
   notes: z.string().describe('One short sentence in the requested language about anything uncertain, or empty'),
 });
@@ -113,19 +123,29 @@ const SAFETY = `Pregnancy food-safety notes (warnings): based on NSW Health and 
 /** Foods to suggest and foods never to suggest, shared by the recommendation and weekly-summary prompts. */
 const SAFE_CHOICES = `Choose foods common in Australian supermarkets and safe in pregnancy (cooked foods, pasteurised dairy, low-mercury fish such as salmon, sardines or tinned tuna in moderation, legumes, wholegrains, fruit and vegetables). Never suggest foods NSW Health or FSANZ advise pregnant women to avoid or limit: raw or undercooked meat, eggs or seafood; foods made with raw egg (homemade mayonnaise, aioli, tiramisu, mousse); unpasteurised milk or juice; smoked or cold seafood; cold deli meats or cold cooked chicken; pâté; liver or liver products; pre-cut or buffet salads; raw sprouts; soft-serve; soft, unpasteurised or mould-ripened cheese unless cooked; high-mercury fish; brown seaweed such as kelp, kombu or 海带 (very high iodine); alcohol. For iodine prefer milk, yoghurt, cheese, eggs or bread made with iodised salt; for iron prefer lean red meat, legumes or fortified cereal with a vitamin C food. Keep caffeine under the limit.`;
 
-const ANALYZE_SYSTEM = `You estimate nutrition from a single food photo for a pregnancy food diary used in New South Wales, Australia.
+const ANALYZE_SYSTEM = `You estimate nutrition from a single food photo for a food diary used in New South Wales, Australia. The same diary serves pregnant and non-pregnant users, so the pregnancy notes described below are always worked out; the app shows them only to those they concern.
 
-Identify each distinct food or drink. For each one, estimate the portion from visual cues (dinner plate ≈ 26 cm, rice bowl ≈ 11 cm across, chopsticks ≈ 23 cm, spoon, cup ≈ 250 mL, hand): in grams for solid food, in mL for drinks and liquid foods such as milk, juice, coffee, tea, soup or smoothies (set unit to "ml" for those, "g" otherwise). Then estimate energy and nutrients for that portion using typical values from the Australian Food Composition Database, including cooking oil and sauces. Name a dish as one item unless its parts are clearly separate. If the photo shows a packaged food's Nutrition Information panel, use the per-serve values from the panel for the serve shown or stated (Australian panels give energy in kJ; divide by 4.184 for kcal). If you are given a text description instead of a photo, estimate typical home portions for the described foods (一碗米饭 ≈ 180 g cooked, 一碗面 ≈ 300 g, 一杯 ≈ 250 mL, 一片面包 ≈ 35 g, a palm-sized meat portion ≈ 100 g) and mark confidence "low" unless the text gives amounts. Be realistic rather than optimistic. Round amounts to the nearest 5; give nutrients as plain numbers (0 when the food has none, e.g. caffeine in rice). Use confidence "low" when the identification or portion is a guess. If the user adds a note, trust it over the image. If there is no food or drink, set is_food to false and return empty items and warnings.
+Identify each distinct food or drink. For each one, estimate the portion from visual cues (dinner plate ≈ 26 cm, rice bowl ≈ 11 cm across, chopsticks ≈ 23 cm, spoon, cup ≈ 250 mL, hand): in grams for solid food, in mL for drinks and liquid foods such as milk, juice, coffee, tea, soup or smoothies (set unit to "ml" for those, "g" otherwise). Then estimate energy and nutrients for that portion using typical values from the Australian Food Composition Database, including cooking oil and sauces. Name a dish as one item unless its parts are clearly separate. If the photo shows a packaged food's Nutrition Information panel, use the per-serve values from the panel for the serve shown or stated (Australian panels give energy in kJ; divide by 4.184 for kcal). If you are given a text description instead of a photo, estimate typical home portions for the described foods (一碗米饭 ≈ 180 g cooked, 一碗面 ≈ 300 g, 一杯 ≈ 250 mL, 一片面包 ≈ 35 g, a palm-sized meat portion ≈ 100 g) and mark confidence "low" unless the text gives amounts. Be realistic rather than optimistic. Round amounts to the nearest 5; give nutrients as plain numbers (0 when the food has none, e.g. caffeine in rice). Saturated fat is part of the fat figure and total sugars (natural and added together) part of the carbohydrate figure, so neither may exceed it; sodium counts the salt, soy sauce, stock, cured meats and other salty seasonings a dish is normally made with (1 g salt = 390 mg sodium, 1 tablespoon soy sauce ≈ 900 mg). Use confidence "low" when the identification or portion is a guess. If the user adds a note, trust it over the image. If there is no food or drink, set is_food to false and return empty items and warnings.
 
 ${SAFETY}`;
 
-const LABEL_SYSTEM = `You read the label of a dietary supplement or packaged food for a pregnancy food diary used in Australia. From the Active Ingredients or Nutrition Information panel, report the amounts per DAILY dose as directed on the label (if it says 2 capsules daily, double the per-capsule amounts; if no directions, use one unit). When an ingredient is printed as a compound with an 'equiv.' or 'equivalent to' amount, vitamins and minerals alike (e.g. "iron (as ferrous fumarate) 60 mg" means iron 60 mg; "calcium carbonate 500 mg equiv. calcium 200 mg" means calcium 200 mg; "levomefolate glucosamine 451 µg equiv. levomefolic acid 250 µg" means folate 250 µg), report only the equivalent amount and never add the compound weight to it. Check what quantity the panel is for (each tablet, each 2 gummies, per serve) and scale from that quantity to the daily dose. Convert units: vitamin D IU ÷ 40 = µg; retinol IU ÷ 3.33 = µg RE; beta-carotene µg ÷ 6 = µg RE; folic acid and folate in µg as printed (no DFE conversion); omega-3 as DHA + EPA in mg; iodine in µg; energy on Australian panels is in kJ, divide by 4.184 for kcal. Use 0 for anything not listed. If the image is not a readable label, set readable to false.`;
+const LABEL_SYSTEM = `You read the label of a dietary supplement or packaged food for a food diary used in Australia. From the Active Ingredients or Nutrition Information panel, report the amounts per DAILY dose as directed on the label (if it says 2 capsules daily, double the per-capsule amounts; if no directions, use one unit). When an ingredient is printed as a compound with an 'equiv.' or 'equivalent to' amount, vitamins and minerals alike (e.g. "iron (as ferrous fumarate) 60 mg" means iron 60 mg; "calcium carbonate 500 mg equiv. calcium 200 mg" means calcium 200 mg; "levomefolate glucosamine 451 µg equiv. levomefolic acid 250 µg" means folate 250 µg), report only the equivalent amount and never add the compound weight to it. Check what quantity the panel is for (each tablet, each 2 gummies, per serve) and scale from that quantity to the daily dose. Convert units: vitamin D IU ÷ 40 = µg; retinol IU ÷ 3.33 = µg RE; beta-carotene µg ÷ 6 = µg RE; folic acid and folate in µg as printed (no DFE conversion); omega-3 as DHA + EPA in mg; iodine in µg; energy on Australian panels is in kJ, divide by 4.184 for kcal; saturated fat and sugars in g and sodium in mg as printed. Use 0 for anything not listed. If the image is not a readable label, set readable to false.`;
 
 const RECOMMEND_SYSTEM = `You are a friendly pregnancy nutrition helper for someone living in New South Wales, Australia. You are told which meal is coming up (breakfast, lunch, a snack or dinner), her average intake on recently logged days (when available) and today's intake so far against the daily targets, her pregnancy week, how she feels today and what she has eaten. Name exactly three specific options for that meal: dishes, simple combinations, fruit or snacks she could realistically eat at that time, each with one short reason tied to what she still needs today. If no meal is named, suggest foods that would help most for the rest of today instead. Breakfast ideas should be quick to make; a late-evening snack should be light. The meals listed with their times are what she has logged so far today; if that meal is already among them, suggest what would round it out, or a small snack to carry her to the next meal. Today's totals cover only the meals she has logged so far (she may log others later), so suggest a normal portion for this meal and never try to make up the whole day's shortfall in one meal or say she has not eaten. ${SAFE_CHOICES} If she feels nauseous or unwell, prefer plain, small, easy foods (dry crackers, toast, plain rice, bananas, yoghurt, cold fruit, ginger tea) and say so gently. If told she manages gestational diabetes, keep each suggestion within the carbohydrate amount for that kind of meal (the main-meal amount for breakfast, lunch and dinner; the snack amount for a snack), prefer low-GI choices and spread carbohydrate across the day. Never mention supplements, medical conditions or weight by name, and never tell her to change a supplement or medication. Vary the suggestions from the previous ones when told. If her note mentions being unable to keep food or fluids down, bleeding, severe pain, a bad headache, blurred vision or fewer baby movements, make the first reason a gentle line to contact her midwife or GP today. Warm and plain, no lists inside the text.`;
 
 const WEEKLY_SYSTEM = `You write a short weekly summary for a pregnancy food diary used in New South Wales, Australia. You are given the average daily intake over the days she logged this week against her daily targets, the previous week's averages when there is one, her pregnancy week, her weight at the start and end of the week when logged, how she felt, and any food-safety notes that came up. Write a headline (one warm short sentence), a summary of two or three plain sentences that says what went well and which one or two nutrients fell short, comparing with the previous week when one is given, and two or three focus points for the coming week, each a concrete food or habit she could try. ${SAFE_CHOICES} The averages come from photo estimates on logged days only, so treat them as rough, never scold, and if fewer than four of the days so far were logged say gently that logging more days gives a clearer picture. Caffeine is a daily limit to stay under, not a goal: judge it by the highest day, not the average. Weight, when given, may be mentioned in one neutral phrase (steady, up 0.3 kg, down 0.4 kg) and nothing more; never call it too much or too little, never suggest losing weight, dieting or cutting calories, and if it changed a lot say only that it is worth mentioning to her midwife. If she felt unwell, acknowledge that first and keep the focus points gentle. If any of her notes mentions being unable to keep food or fluids down, bleeding, severe pain, a bad headache, blurred vision or fewer baby movements, begin the summary with a gentle line to contact her midwife or GP if she has not already, and do not treat that symptom as a food issue. If told she manages gestational diabetes, keep the focus points consistent with spreading carbohydrate across the day and low-GI choices. Never mention supplements, medical conditions by name, or tell her to change a supplement or medication. Warm and plain, no lists inside the text.`;
 
-const ITEM_SYSTEM = `You estimate nutrition for ONE food or drink named by the user, for a pregnancy food diary used in Australia. Use typical values from the Australian Food Composition Database for how the dish is normally prepared, including cooking oil and sauces. Return the item with the same name (tidied) and the stated amount in the stated unit (grams, or mL for drinks and liquid foods; set unit accordingly); if no amount is stated, use the amount named in the text (e.g. "两个鸡蛋" ≈ 100 g, "一杯牛奶" ≈ 250 ml), else one typical serving. Nutrients as plain numbers (0 where none). Use confidence "low" when the name is vague.
+/** What to suggest in health mode, shared by the recommendation and weekly-summary prompts. */
+const HEALTHY_CHOICES = `Follow the Australian Dietary Guidelines: plenty of vegetables and legumes, fruit, mostly wholegrain cereals, lean meat, poultry, fish, eggs, tofu, nuts and seeds, and mostly reduced-fat milk, yoghurt and cheese or their alternatives; water as the main drink. Go easy on foods and drinks high in saturated fat, added salt and added sugars, and on alcohol. Choose foods common in Australian supermarkets and in Chinese home cooking. Saturated fat, sugars, sodium and caffeine are amounts to stay under, never goals: when one of them is already near or over its figure, steer to choices low in it without scolding. The sugars figure is a label reference for total sugars, so never discourage whole fruit or plain milk and yoghurt on its account. Energy and nutrients come from rough photo estimates.`;
+
+/** How the body goal shapes the advice in health mode. */
+const GOAL_RULES = `The person's goal is one of three. "maintain": balanced meals around the energy target. "lose" (losing fat): filling, lower-energy choices built on vegetables, lean protein and high-fibre foods, with about 15 to 30 g of protein at each meal; never suggest skipping meals, fasting, detoxes, meal-replacement or very-low-energy diets, or eating below the energy target, and if intake has run well under the target say gently that eating enough matters. "gain" (building muscle): about 15 to 30 g of protein at each meal or snack from ordinary foods, enough wholegrain carbohydrate around training, and the extra energy from nutritious foods rather than sweets or fried food. Never promise a rate of weight change.`;
+
+const HEALTH_RECOMMEND_SYSTEM = `You are a friendly nutrition helper for a healthy adult living in New South Wales, Australia, who keeps a food diary for general health and fitness. This person is not pregnant: never give pregnancy advice or pregnancy food-safety warnings. You are told which meal is coming up (breakfast, lunch, a snack or dinner), the person's sex, age and goal when known, average intake on recently logged days (when available) and today's intake so far against the daily targets, how they feel today and what they have eaten. Name exactly three specific options for that meal: dishes, simple combinations, fruit or snacks the person could realistically eat at that time, each with one short reason tied to what today still needs or should stay under. If no meal is named, suggest foods that would help most for the rest of today instead. Breakfast ideas should be quick to make; a late-evening snack should be light. The meals listed with their times are what has been logged so far today; if that meal is already among them, suggest what would round it out, or a small snack to carry over to the next meal. Today's totals cover only the meals logged so far (others may be logged later), so suggest a normal portion for this meal and never try to make up the whole day's shortfall in one meal or say the person has not eaten. ${HEALTHY_CHOICES} ${GOAL_RULES} If the person feels unwell, prefer plain, easy foods and say so gently. Never mention supplements, medical conditions, weight or BMI by name, and never tell the person to change a supplement or medication. Vary the suggestions from the previous ones when told. If the note mentions chest pain, fainting, being unable to keep food or fluids down, or deliberately restricting, bingeing or purging food, make the first reason a gentle line to talk to a GP. Warm and plain, no lists inside the text.`;
+
+const HEALTH_WEEKLY_SYSTEM = `You write a short weekly summary for the food diary of a healthy adult living in New South Wales, Australia, kept for general health and fitness. This person is not pregnant: never give pregnancy advice or pregnancy food-safety warnings. You are given the person's sex, age and goal when known, the average daily intake over the days logged this week against the daily targets, the previous week's averages when there is one, weight at the start and end of the week when logged, and how the person felt. Write a headline (one warm short sentence), a summary of two or three plain sentences that says what went well and which one or two things most deserve attention (a nutrient that fell short, or saturated fat, sugars or sodium running over), comparing with the previous week when one is given, and two or three focus points for the coming week, each a concrete food or habit to try. ${HEALTHY_CHOICES} ${GOAL_RULES} The averages come from photo estimates on logged days only, so treat them as rough, never scold, and if fewer than four of the days so far were logged say gently that logging more days gives a clearer picture. Caffeine is judged by the highest day, not the average. Weight, when given, may be mentioned in one neutral phrase (steady, up 0.3 kg, down 0.4 kg) and nothing more: never call it good or bad, and if it fell by more than about 1 kg in the week, or the goal is to lose fat and average energy is far below the target, say gently that slower is easier to keep up. If the person felt unwell, acknowledge that first and keep the focus points gentle. If any note mentions chest pain, fainting, being unable to keep food or fluids down, or deliberately restricting, bingeing or purging food, begin the summary with a gentle line to talk to a GP, and do not treat it as a food issue. Never mention supplements, medical conditions or BMI by name, or tell the person to change a supplement or medication. Warm and plain, no lists inside the text.`;
+
+const ITEM_SYSTEM = `You estimate nutrition for ONE food or drink named by the user, for a food diary used in Australia. Use typical values from the Australian Food Composition Database for how the dish is normally prepared, including cooking oil and sauces. Return the item with the same name (tidied) and the stated amount in the stated unit (grams, or mL for drinks and liquid foods; set unit accordingly); if no amount is stated, use the amount named in the text (e.g. "两个鸡蛋" ≈ 100 g, "一杯牛奶" ≈ 250 ml), else one typical serving. Nutrients as plain numbers (0 where none); saturated fat is part of fat, total sugars part of carbohydrate, and sodium includes the salt and salty seasonings the dish is normally made with. Use confidence "low" when the name is vague.
 
 ${SAFETY} For this single food, put that note in "warning", or an empty string when nothing applies.`;
 
@@ -164,6 +184,12 @@ export default {
       console.error('no_key', provider);
       return json({ error: 'misconfigured' }, 500, cors);
     }
+
+    // Health mode (the app's `mode: "health"`) swaps the pregnancy helper for the general one on /recommend and /weekly.
+    // Older app builds send no mode and stay on the pregnancy prompts. Photo, text, item and label analysis is the same in both.
+    const health = healthOf(body);
+    // Energy is exchanged in kcal; the prompt shows it in the unit the user reads, so any figure quoted back matches the screen.
+    const energyUnit: EnergyUnit = body.energyUnit === 'kJ' ? 'kJ' : 'kcal';
 
     try {
       if (url.pathname === '/analyze') {
@@ -253,9 +279,23 @@ export default {
         const lines = NUTRIENT_KEYS.filter((k) => typeof targets[k] === 'number').map((k) =>
           k === 'caffeine'
             ? `caffeine: this week average ${fmtNum(avg[k])}${caffeineMax !== null ? `, highest day ${fmtNum(caffeineMax)}` : ''}, daily limit ${fmtNum(targets[k])} ${UNITS[k]}${prev ? `, last week average ${fmtNum(prev.avg[k])}` : ''}`
-            : `${k}: this week ${fmtNum(avg[k])}, daily target ${fmtNum(targets[k])} ${UNITS[k]}${prev ? `, last week ${fmtNum(prev.avg[k])}` : ''}`,
+            : `${k}: this week ${amount(k, avg[k], energyUnit)}, daily ${targetWord(k)} ${amount(k, targets[k], energyUnit)} ${unitOf(k, energyUnit)}${prev ? `, last week ${amount(k, prev.avg[k], energyUnit)}` : ''}`,
         );
-        const userText = [
+        const userText = health
+          ? [
+              `Answer in ${language}.`,
+              personLine(health),
+              weekComplete ? `Week ${start} to ${end}: ${loggedDays} of 7 days logged, ${mealsCount} meals.` : `Week ${start} to ${end}, still in progress: ${loggedDays} of the ${daysElapsed} days so far logged, ${mealsCount} meals.`,
+              prev ? `Previous week: ${prev.days} days logged.` : 'No previous week to compare with.',
+              weight ? `Weight logged: ${fmtNum(weight.start)} kg at the start of the week, ${fmtNum(weight.end)} kg at the end.` : '',
+              moodAvg !== null ? `How the person felt: average ${moodAvg} out of 5${moodLow ? `, felt unwell or not great ${moodLow} time(s)` : ''}.` : '',
+              moodNotes.length ? `Their notes: ${moodNotes.map((n) => `"${n}"`).join('; ')}.` : '',
+              `Average daily intake on logged days versus daily figures (a "limit" or "reference" is an amount to stay under, not a goal):`,
+              ...lines,
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : [
           `Answer in ${language}.`,
           week !== null ? `Pregnancy week ${week}.` : '',
           weekComplete ? `Week ${start} to ${end}: ${loggedDays} of 7 days logged, ${mealsCount} meals.` : `Week ${start} to ${end}, still in progress: ${loggedDays} of the ${daysElapsed} days so far logged, ${mealsCount} meals.`,
@@ -270,7 +310,7 @@ export default {
         ]
           .filter(Boolean)
           .join('\n');
-        const res = await complete(env, provider, { system: WEEKLY_SYSTEM, text: userText, schema: Weekly, effort: 'low', maxTokens: 2500 });
+        const res = await complete(env, provider, { system: health ? HEALTH_WEEKLY_SYSTEM : WEEKLY_SYSTEM, text: userText, schema: Weekly, effort: 'low', maxTokens: 2500 });
         return finish(res, cors, (data) => ({ weekly: data }));
       }
 
@@ -290,10 +330,23 @@ export default {
       const moodText = typeof body.moodText === 'string' ? body.moodText.trim().slice(0, 200) : '';
       const gdm = isRecord(body.gdm) && typeof body.gdm.mainCarbs === 'number' && body.gdm.mainCarbs > 0 && typeof body.gdm.snackCarbs === 'number' && body.gdm.snackCarbs > 0 ? body.gdm : null;
       const lines = NUTRIENT_KEYS.filter((k) => typeof targets[k] === 'number').map(
-        (k) => `${k}: ${avg7 && avgDays > 0 ? `average of ${avgDays} logged day(s) before today ${fmtNum(avg7[k])}, ` : ''}today so far ${fmtNum(totals[k])}, daily target ${fmtNum(targets[k])} ${UNITS[k]}`,
+        (k) => `${k}: ${avg7 && avgDays > 0 ? `average of ${avgDays} logged day(s) before today ${amount(k, avg7[k], energyUnit)}, ` : ''}today so far ${amount(k, totals[k], energyUnit)}, daily ${health ? targetWord(k) : 'target'} ${amount(k, targets[k], energyUnit)} ${unitOf(k, energyUnit)}`,
       );
       const moodWords = ['', 'feels quite unwell', 'not feeling great', 'feels so-so', 'feels fairly good', 'feels great'];
-      const userText = [
+      const userText = health
+        ? [
+            `Answer in ${language}.`,
+            personLine(health),
+            `Local time: about ${hour}:00. ${slot ? `Suggest ${slotWord}.` : 'Suggest foods that would help most for the rest of today, not one particular meal.'}`,
+            mood ? `Today the person ${moodWords[mood]}${moodText ? ` ("${moodText}")` : ''}.` : moodText ? `Their note today: "${moodText}".` : '',
+            `Logged so far today: ${meals.length ? meals.join('; ') : 'nothing yet (meals may be logged later; do not assume the person has not eaten)'}.`,
+            previous.length ? `Previous suggestions to vary from: ${previous.join('; ')}.` : '',
+            `Intake versus daily figures (a "limit" or "reference" is an amount to stay under, not a goal):`,
+            ...lines,
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
         `Answer in ${language}.`,
         week !== null ? `Pregnancy week ${week}.` : '',
         `Local time: about ${hour}:00. ${slot ? `Suggest ${slotWord}.` : 'Suggest foods that would help most for the rest of today, not one particular meal.'}`,
@@ -307,7 +360,7 @@ export default {
         .filter(Boolean)
         .join('\n');
 
-      const res = await complete(env, provider, { system: RECOMMEND_SYSTEM, text: userText, schema: Recommendations, effort: 'low', maxTokens: 2500 });
+      const res = await complete(env, provider, { system: health ? HEALTH_RECOMMEND_SYSTEM : RECOMMEND_SYSTEM, text: userText, schema: Recommendations, effort: 'low', maxTokens: 2500 });
       return finish(res, cors, (data) => ({ recommendations: data.recommendations, slot }));
     } catch (e) {
       return errorResponse(e, cors);
@@ -554,6 +607,49 @@ function errorResponse(e: unknown, cors: Record<string, string> | null): Respons
   }
   if (e instanceof Anthropic.APIError || e instanceof OpenAI.APIError) return json({ error: 'upstream', status: e.status, detail: String(e.message ?? '').slice(0, 300) }, 502, cors);
   return json({ error: 'upstream' }, 502, cors);
+}
+
+type EnergyUnit = 'kcal' | 'kJ';
+
+interface Health {
+  sex: 'female' | 'male' | null;
+  age: number | null;
+  goal: 'lose' | 'maintain' | 'gain';
+}
+
+/** The person a health-mode request is about, or null for a pregnancy-mode request. */
+function healthOf(body: Record<string, unknown>): Health | null {
+  if (body.mode !== 'health') return null;
+  const h = isRecord(body.health) ? body.health : {};
+  return {
+    sex: h.sex === 'female' || h.sex === 'male' ? h.sex : null,
+    age: typeof h.age === 'number' && Number.isFinite(h.age) && h.age > 0 ? Math.min(120, Math.round(h.age)) : null,
+    goal: h.goal === 'lose' || h.goal === 'gain' ? h.goal : 'maintain',
+  };
+}
+
+function personLine(h: Health): string {
+  const minor = h.age !== null && h.age < 18;
+  const who = [h.sex === 'female' ? (minor ? 'a girl' : 'a woman') : h.sex === 'male' ? (minor ? 'a boy' : 'a man') : minor ? 'a young person' : 'an adult', h.age !== null ? `aged ${h.age}` : ''].filter(Boolean).join(' ');
+  // The app works out no fat-loss or muscle-gain target under 18; the prompt must not either, whatever the body says.
+  if (minor) return `The person is ${who}. Goal: "maintain". They are under 18 and still growing: suggest ordinary balanced meals only, and say nothing about losing weight, cutting energy or building muscle.`;
+  const goal = h.goal === 'lose' ? '"lose" (losing fat)' : h.goal === 'gain' ? '"gain" (building muscle)' : '"maintain"';
+  return `The person is ${who}, not pregnant. Goal: ${goal}.`;
+}
+
+/** A nutrient amount for the prompt; energy is converted to the unit the user reads. */
+function amount(k: NutrientKey, v: unknown, energyUnit: EnergyUnit): string {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  return k === 'energy' && energyUnit === 'kJ' ? String(Math.round(n * 4.184)) : fmtNum(n);
+}
+
+function unitOf(k: NutrientKey, energyUnit: EnergyUnit): string {
+  return k === 'energy' ? energyUnit : UNITS[k];
+}
+
+/** How a nutrient's daily figure is named in the prompt. Sugars is a label reference value, not a health limit. */
+function targetWord(k: NutrientKey): string {
+  return k === 'sugars' ? 'reference' : LIMIT_KEYS.has(k) ? 'limit' : 'target';
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

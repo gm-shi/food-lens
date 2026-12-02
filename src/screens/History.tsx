@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, localDateKey, type Meal } from '../lib/db';
 import { totals } from '../lib/nutrition';
-import { fmt } from '../lib/nutrients';
+import { useEnergy } from '../lib/energy';
 import { addDays, dayLabel, parseDateKey, timeLabel, weekStartOf } from '../lib/date';
 import { MOODS } from '../lib/moods';
 import { useSettings } from '../lib/settings';
@@ -28,6 +28,7 @@ interface Props {
 export default function History({ onEdit, onPick, onText, focusDate = null }: Props) {
   const t = useT();
   const { lang } = useSettings();
+  const energy = useEnergy();
   const loadedMeals = useLiveQuery(() => db.meals.orderBy('ts').reverse().toArray(), []);
   const meals = loadedMeals ?? [];
   const notes = useLiveQuery(() => db.notes.orderBy('ts').toArray(), []) ?? [];
@@ -145,7 +146,7 @@ export default function History({ onEdit, onPick, onText, focusDate = null }: Pr
                   <div className="flex items-center gap-1">
                     {list.length > 0 && (
                       <p className="text-sm text-muted">
-                        <span className="tabular-nums">{fmt('energy', tot.energy)}</span> {t('kcal')} · {t(list.length === 1 ? 'history.meal' : 'history.meals', { n: list.length })}
+                        <span className="tabular-nums">{energy.fmt(tot.energy)}</span> {t(energy.labelKey)} · {t(list.length === 1 ? 'history.meal' : 'history.meals', { n: list.length })}
                       </p>
                     )}
                     {date <= today && (

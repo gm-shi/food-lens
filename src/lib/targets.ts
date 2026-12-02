@@ -1,6 +1,23 @@
+import { KJ_PER_KCAL } from './energy';
 import { NUTRIENTS, type NutrientKey } from './nutrients';
 import { ENERGY_ADD_MJ, KCAL_PER_MJ, NRV, PAL, SCHOFIELD_WOMEN, T1_GAIN, WEIGHT_GAIN, type GainBand } from './nrv';
-import type { Profile } from './settings';
+import {
+  BMI_HEALTHY,
+  GAIN_SURPLUS_KJ,
+  GOAL_PROTEIN_PER_KG,
+  HEALTH_PAL,
+  KJ_PER_G,
+  LOSE_DEFICIT_KJ,
+  PROTEIN_MAX_ENERGY_SHARE,
+  PROTEIN_RDI,
+  REFERENCE_ENERGY_KJ,
+  SAT_FAT_ENERGY_SHARE,
+  SUGARS_REFERENCE_G,
+  bmrMj,
+  healthNrv,
+  type HealthNrv,
+} from './nrvHealth';
+import type { Activity, Goal, Profile, Sex } from './settings';
 
 export type Trimester = 1 | 2 | 3;
 
@@ -10,6 +27,8 @@ export interface Target {
   kind: 'target' | 'limit';
   upper?: number;
   overridden: boolean;
+  /** A 'limit' that is a label reference value rather than a health limit (sugars) */
+  reference?: boolean;
 }
 
 const DAY = 86_400_000;
@@ -78,10 +97,12 @@ export function expectedGain(profile: Profile, week: number): { min: number; max
 
 /** Energy (kcal/day): Schofield BMR on pre-pregnancy weight × PAL, plus trimester additions. */
 export function energyTarget(profile: Profile, trimester: Trimester): number {
-  const eq = profile.age < 30 ? SCHOFIELD_WOMEN.young : SCHOFIELD_WOMEN.middle;
+  // The NRV energy table's first adult band is 19-30 years, so 30 still uses the younger equation.
+  const eq = profile.age <= 30 ? SCHOFIELD_WOMEN.young : SCHOFIELD_WOMEN.middle;
   const bmrMj = eq.a * profile.prePregnancyKg + eq.b;
   const add = trimester === 2 ? ENERGY_ADD_MJ.t2 : trimester === 3 ? ENERGY_ADD_MJ.t3 : 0;
-  const kcal = (bmrMj * PAL[profile.activity] + add) * KCAL_PER_MJ;
+  // 'intense' exists for health mode only; a pregnancy profile that carries it is read as 'high'.
+  const kcal = (bmrMj * PAL[profile.activity === 'intense' ? 'high' : profile.activity] + add) * KCAL_PER_MJ;
   return Math.round(kcal / 10) * 10;
 }
 
@@ -111,4 +132,123 @@ export function targetsFor(profile: Profile | null, overrides: Partial<Record<Nu
 
 export function unitOf(key: NutrientKey): string {
   return NUTRIENTS[key].unit;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Health mode: adults who are not pregnant. Reference values and their sources are in nrvHealth.ts.
+
+/** What health mode knows about the person; anything missing is null and a reference figure stands in. */
+export interface HealthPerson {
+  sex: Sex | null;
+  age: number | null;
+  heightCm: number | null;
+  /** The latest weight in the weight log */
+  kg: number | null;
+  activity: Activity;
+  goal: Goal;
+}
+
+export interface HealthEnergy {
+  /** kcal/day, not rounded (the screen rounds in the unit shown) */
+  kcal: number;
+  /** False while sex, age or weight is missing and the label reference diet (8700 kJ) stands in */
+  personal: boolean;
+  /** The goal the figure follows: see `hold` for when it is not the one chosen */
+  goal: Goal;
+  /** True when the deficit was cut short at resting energy needs */
+  floored: boolean;
+  /**
+   * Why the figure is not what the chosen goal would give: 'minor' (under 18: no personal energy target at all),
+   * 'height' (a fat-loss target needs the height, to rule out BMI under 18.5) or 'underweight' (BMI under 18.5).
+   */
+  hold: 'minor' | 'height' | 'underweight' | null;
+}
+
+/**
+ * Daily energy in health mode. Maintenance is the NRV estimated energy requirement: Schofield BMR for sex, age and
+ * current weight × physical activity level. "Lose fat" takes 2500 kJ off, never going below BMR; "build muscle"
+ * adds 1500 kJ. Height comes in through BMI: a deficit is applied only once the height shows BMI is 18.5 or more.
+ * The equations and the goals are for adults, so nobody under 18 gets a personal figure.
+ */
+export function healthEnergy(p: HealthPerson): HealthEnergy {
+  const reference = { kcal: REFERENCE_ENERGY_KJ / KJ_PER_KCAL, personal: false, goal: 'maintain' as Goal, floored: false };
+  if (p.age !== null && p.age < 18) return { ...reference, hold: 'minor' };
+  if (!p.sex || !p.age || !p.kg) return { ...reference, hold: null };
+  const bmrKj = bmrMj(p.sex, p.age, p.kg) * 1000;
+  const maintain = bmrKj * HEALTH_PAL[p.activity];
+  const hold = p.goal !== 'lose' ? null : p.heightCm === null ? 'height' : bmi(p.kg, p.heightCm) < BMI_HEALTHY.min ? 'underweight' : null;
+  const goal: Goal = hold ? 'maintain' : p.goal;
+  let kj = maintain;
+  let floored = false;
+  if (goal === 'lose') {
+    kj = maintain - LOSE_DEFICIT_KJ;
+    if (kj < bmrKj) {
+      kj = bmrKj;
+      floored = true;
+    }
+  } else if (goal === 'gain') {
+    kj = maintain + GAIN_SURPLUS_KJ;
+  }
+  return { kcal: kj / KJ_PER_KCAL, personal: true, goal, floored, hold };
+}
+
+/**
+ * Protein in g/day: the RDI per kg of body weight (the reference adult's grams while no weight is logged), raised
+ * to 1.6 g/kg with a lose or gain goal, and held to 25% of the energy target, the NRVs' prudent upper level.
+ */
+function healthProtein(p: HealthPerson, energyKcal: number, goal: Goal): number {
+  const over70 = (p.age ?? 30) > 70;
+  const rdiOf = (sex: Sex) => {
+    const r = PROTEIN_RDI[sex];
+    return p.kg ? (over70 ? r.perKgOver70 : r.perKg) * p.kg : over70 ? r.gramsOver70 : r.grams;
+  };
+  const rdi = p.sex ? rdiOf(p.sex) : Math.max(rdiOf('male'), rdiOf('female'));
+  const wanted = goal !== 'maintain' && p.kg ? Math.max(rdi, GOAL_PROTEIN_PER_KG * p.kg) : rdi;
+  const cap = (PROTEIN_MAX_ENERGY_SHARE * energyKcal * KJ_PER_KCAL) / KJ_PER_G.protein;
+  return Math.round(Math.max(rdi, Math.min(wanted, cap)));
+}
+
+/** The NRV for the person's sex and age; while the sex is not known, the higher of the two so neither is short-changed. */
+function nrvFor(key: NutrientKey, p: HealthPerson): HealthNrv | null {
+  const age = p.age ?? 30;
+  if (p.sex) return healthNrv(key, p.sex, age);
+  const m = healthNrv(key, 'male', age);
+  const f = healthNrv(key, 'female', age);
+  if (!m || !f) return m ?? f;
+  return m.kind === 'limit' ? m : { ...m, value: Math.max(m.value, f.value) };
+}
+
+/** Full display order in health mode: the things to limit sit right after protein and fibre. */
+export const HEALTH_ORDER: NutrientKey[] = ['protein', 'fiber', 'satFat', 'sugars', 'sodium', 'calcium', 'iron', 'folate', 'iodine', 'dha', 'vitC', 'vitA', 'vitD', 'caffeine'];
+
+/** Shown first in health mode. Iron for women up to 50 (their RDI is 18 mg), calcium for everyone else. */
+export function healthPriority(p: Pick<HealthPerson, 'sex' | 'age'>): NutrientKey[] {
+  const iron = p.sex === 'female' && (p.age ?? 30) <= 50;
+  return ['protein', 'fiber', iron ? 'iron' : 'calcium', 'satFat', 'sugars', 'sodium'];
+}
+
+export function healthTargets(p: HealthPerson, overrides: Partial<Record<NutrientKey, number>>): Target[] {
+  const out: Target[] = [];
+  const e = healthEnergy(p);
+  // Saturated fat, sugars and the protein ceiling follow the energy target in use, typed or calculated.
+  const energy = overrides.energy ?? e.kcal;
+  const energyKj = energy * KJ_PER_KCAL;
+  out.push({ key: 'energy', value: energy, kind: 'target', overridden: overrides.energy !== undefined });
+  for (const key of HEALTH_ORDER) {
+    let base: (HealthNrv & { reference?: boolean }) | null;
+    if (key === 'protein') base = { value: healthProtein(p, energy, e.goal), kind: 'target' };
+    else if (key === 'satFat') base = { value: Math.round((SAT_FAT_ENERGY_SHARE * energyKj) / KJ_PER_G.fat), kind: 'limit' };
+    else if (key === 'sugars') base = { value: Math.round((SUGARS_REFERENCE_G * energyKj) / REFERENCE_ENERGY_KJ), kind: 'limit', reference: true };
+    else base = nrvFor(key, p);
+    if (!base) continue;
+    const o = overrides[key];
+    out.push({ key, value: o ?? base.value, kind: base.kind, upper: base.upper, overridden: o !== undefined, reference: base.reference });
+  }
+  return out;
+}
+
+/** The healthy weight range (BMI 18.5 to 24.9) for a height. */
+export function healthyKg(heightCm: number): { min: number; max: number } {
+  const m2 = (heightCm / 100) ** 2;
+  return { min: BMI_HEALTHY.min * m2, max: BMI_HEALTHY.max * m2 };
 }

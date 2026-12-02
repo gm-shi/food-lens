@@ -1,20 +1,27 @@
 import { useState } from 'react';
 import { db, localDateKey, type Meal } from '../lib/db';
 import { totals } from '../lib/nutrition';
-import { fmt } from '../lib/nutrients';
+import { fmt, lacksLaterNutrients } from '../lib/nutrients';
 import { timeLabel } from '../lib/date';
-import { gdmLimit, useSettings } from '../lib/settings';
+import { useEnergy } from '../lib/energy';
+import { gdmActive, gdmLimit, useSettings } from '../lib/settings';
 import { useT } from '../i18n';
 import { AlertIcon, EditIcon, PlusIcon, TrashIcon } from './Icons';
 
 export default function MealRow({ meal, onEdit }: { meal: Meal; onEdit?: (meal: Meal) => void }) {
   const t = useT();
-  const { lang, gdm } = useSettings();
+  const settings = useSettings();
+  const { lang, gdm } = settings;
+  const energy = useEnergy();
+  const health = settings.mode === 'health';
+  const gdmOn = gdmActive(settings);
+  // Pregnancy food-safety notes stay saved with the meal in either mode and are shown in pregnancy mode only.
+  const warnings = health ? [] : (meal.warnings ?? []);
   const [open, setOpen] = useState(false);
   const [added, setAdded] = useState(false);
   const tot = totals(meal.items);
   const kind: 'main' | 'snack' = meal.kind === 'snack' ? 'snack' : 'main';
-  const carbLimit = gdm.enabled ? gdmLimit(gdm, kind) : null;
+  const carbLimit = gdmOn ? gdmLimit(gdm, kind) : null;
   const carbOver = carbLimit !== null && tot.carbs > carbLimit;
 
   async function remove() {
@@ -45,11 +52,11 @@ export default function MealRow({ meal, onEdit }: { meal: Meal; onEdit?: (meal: 
             {carbLimit !== null && (
               <span className={`whitespace-nowrap ${carbOver ? 'text-warn' : ''}`}>· {t('meal.carbs', { kind: t(kind === 'snack' ? 'analyze.snack' : 'analyze.main'), n: fmt('carbs', tot.carbs), limit: carbLimit })}</span>
             )}
-            {meal.warnings?.length > 0 && <AlertIcon width={14} height={14} className="shrink-0 text-warn" />}
+            {warnings.length > 0 && <AlertIcon width={14} height={14} className="shrink-0 text-warn" />}
           </p>
         </div>
         <p className="shrink-0 tabular-nums">
-          {fmt('energy', tot.energy)} <span className="text-xs text-muted">{t('kcal')}</span>
+          {energy.fmt(tot.energy)} <span className="text-xs text-muted">{t(energy.labelKey)}</span>
         </p>
       </button>
       {open && (
@@ -60,20 +67,34 @@ export default function MealRow({ meal, onEdit }: { meal: Meal; onEdit?: (meal: 
                 <span className="truncate">
                   {i.name} <span className="text-muted">{i.grams}{t(i.unit === 'ml' ? 'ml' : 'g')}</span>
                 </span>
-                <span className="shrink-0 tabular-nums text-muted">{fmt('energy', i.energy)}</span>
+                <span className="shrink-0 tabular-nums text-muted">{energy.fmt(i.energy)}</span>
               </li>
             ))}
           </ul>
           <p className="mt-2 text-xs text-muted">
-            {t('n.protein')} {fmt('protein', tot.protein)}g · {t('n.carbs')} {fmt('carbs', tot.carbs)}g · {t('n.fiber')} {fmt('fiber', tot.fiber)}g · {t('n.iron')} {fmt('iron', tot.iron)}mg · {t('n.calcium')} {fmt('calcium', tot.calcium)}mg · {t('n.folate')} {fmt('folate', tot.folate)}µg
+            {health ? (
+              <>
+                {t('n.protein')} {fmt('protein', tot.protein)}g · {t('n.carbs')} {fmt('carbs', tot.carbs)}g · {t('n.fat')} {fmt('fat', tot.fat)}g · {t('n.fiber')} {fmt('fiber', tot.fiber)}g
+                {!meal.items.some(lacksLaterNutrients) && (
+                  <>
+                    {' '}
+                    · {t('n.satFat')} {fmt('satFat', tot.satFat)}g · {t('n.sugars')} {fmt('sugars', tot.sugars)}g · {t('n.sodium')} {fmt('sodium', tot.sodium)}mg
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                {t('n.protein')} {fmt('protein', tot.protein)}g · {t('n.carbs')} {fmt('carbs', tot.carbs)}g · {t('n.fiber')} {fmt('fiber', tot.fiber)}g · {t('n.iron')} {fmt('iron', tot.iron)}mg · {t('n.calcium')} {fmt('calcium', tot.calcium)}mg · {t('n.folate')} {fmt('folate', tot.folate)}µg
+              </>
+            )}
           </p>
-          {meal.warnings?.map((w, i) => (
+          {warnings.map((w, i) => (
             <p key={i} className="mt-1 text-xs text-warn">
               {w}
             </p>
           ))}
           {meal.note && <p className="mt-1 text-xs text-muted">“{meal.note}”</p>}
-          {gdm.enabled && (
+          {gdmOn && (
             <div className="mt-3 flex rounded-full bg-bg p-0.5 text-sm self-start w-fit">
               {(['main', 'snack'] as const).map((k) => (
                 <button key={k} type="button" onClick={() => void db.meals.update(meal.id, { kind: k })} className={`whitespace-nowrap rounded-full px-3 py-1 ${kind === k ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
