@@ -7,8 +7,30 @@ import { clearRecs } from '../lib/recs';
 import { clearWeekly } from '../lib/weekly';
 import { CameraIcon, ChevronIcon } from '../components/Icons';
 import { NUTRIENTS, type NutrientKey } from '../lib/nutrients';
-import { usePregnancy } from '../lib/hooks';
-import { GDM_DEFAULTS, PROVIDERS, isSectionOpen, setOverride, setSectionOpen, updateSettings, useSettings, type Activity, type Gdm, type Profile, type Provider, type Settings, type SettingsSection } from '../lib/settings';
+import { usePlan } from '../lib/hooks';
+import { energyToKcal, useEnergy } from '../lib/energy';
+import {
+  EMPTY_PROFILE,
+  GDM_DEFAULTS,
+  GOALS,
+  MODES,
+  PROVIDERS,
+  isSectionOpen,
+  setOverride,
+  setSectionOpen,
+  updateSettings,
+  useSettings,
+  type Activity,
+  type EnergyUnit,
+  type Gdm,
+  type Goal,
+  type Mode,
+  type Profile,
+  type Provider,
+  type Settings,
+  type SettingsSection,
+  type Sex,
+} from '../lib/settings';
 import { useT, type Lang, type TKey } from '../i18n';
 import { TrashIcon } from '../components/Icons';
 
@@ -23,20 +45,25 @@ interface Backup {
   profile?: Profile | null;
   overrides?: Partial<Record<NutrientKey, number>>;
   gdm?: Gdm;
+  /** Health mode (absent in backups made before it existed) */
+  mode?: Mode;
+  goal?: Goal;
+  healthOverrides?: Partial<Record<NutrientKey, number>>;
   /** v3 backups: one note per day */
   dayNotes?: { date: string; mood: number; text: string; ts: number }[];
   notes?: Omit<Note, 'id'>[];
 }
 
 const SUPP_KEYS: NutrientKey[] = ['folate', 'iodine', 'iron', 'calcium', 'vitD', 'dha', 'vitC', 'vitA'];
-const EMPTY_PROFILE: Profile = { dueDate: '', age: 0, heightCm: 0, prePregnancyKg: 0, activity: 'moderate' };
 /** Product names, the same in both languages */
 const PROVIDER_NAMES: Record<Provider, string> = { deepseek: 'DeepSeek', anthropic: 'Claude', openai: 'GPT-6.1 Sol' };
 
 export default function Settings() {
   const t = useT();
   const s = useSettings();
-  const preg = usePregnancy();
+  const plan = usePlan();
+  const energy = useEnergy();
+  const health = plan.health;
   const supplements = useLiveQuery(() => db.supplements.toArray(), []) ?? [];
   const importRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
@@ -48,6 +75,15 @@ export default function Settings() {
 
   function patchProfile(p: Partial<Profile>) {
     updateSettings({ profile: { ...profile, ...p } });
+  }
+
+  /** The diary is shared; only what is shown changes. Cached suggestions and summaries carry their mode, so the other mode's are simply not used. */
+  function switchMode(mode: Mode) {
+    if (mode === s.mode) return;
+    const patch: Partial<Settings> = { mode };
+    // A profile with a due date was filled in for a pregnancy, so the sex needs no asking.
+    if (mode === 'health' && s.profile && !s.profile.sex && s.profile.dueDate) patch.profile = { ...s.profile, sex: 'female' };
+    updateSettings(patch);
   }
 
   async function exportBackup() {
@@ -62,6 +98,9 @@ export default function Settings() {
       profile: s.profile,
       overrides: s.overrides,
       gdm: s.gdm,
+      mode: s.mode,
+      goal: s.goal,
+      healthOverrides: s.healthOverrides,
       notes: (await db.notes.orderBy('ts').toArray()).map(({ id: _id, ...rest }) => rest),
     };
     const blob = new Blob([JSON.stringify(backup)], { type: 'application/json' });
@@ -139,6 +178,15 @@ export default function Settings() {
       const patch: Partial<Settings> = {};
       if (!s.profile && data.profile && typeof data.profile === 'object' && typeof data.profile.dueDate === 'string') {
         patch.profile = { ...EMPTY_PROFILE, ...cleanProfile(data.profile) };
+        // The goal belongs with the profile it was chosen for. The mode itself is never restored: it was picked on this phone.
+        if ((GOALS as readonly unknown[]).includes(data.goal)) patch.goal = data.goal;
+      }
+      if (data.healthOverrides && typeof data.healthOverrides === 'object') {
+        const merged = { ...s.healthOverrides };
+        for (const [k, v] of Object.entries(data.healthOverrides)) {
+          if (k in NUTRIENTS && merged[k as NutrientKey] === undefined && typeof v === 'number' && Number.isFinite(v) && v > 0) merged[k as NutrientKey] = v;
+        }
+        patch.healthOverrides = merged;
       }
       if (data.overrides && typeof data.overrides === 'object') {
         const merged = { ...s.overrides };
@@ -223,106 +271,183 @@ export default function Settings() {
   }
 
   const input = 'rounded-lg bg-bg px-2 py-1.5 text-right outline-none tabular-nums';
+  const healthMode = s.mode === 'health';
+  const activities: Activity[] = healthMode ? ['low', 'moderate', 'high', 'intense'] : ['low', 'moderate', 'high'];
+  // The top level ('intense', PAL 2.0) is a health-mode level; a pregnancy profile that carries it is worked out, and shown, as 'high'.
+  const shownActivity: Activity = !healthMode && profile.activity === 'intense' ? 'high' : profile.activity;
 
   return (
     <div className="px-5" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 24px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 112px)' }}>
       <h1 className="text-2xl font-semibold">{t('tab.settings')}</h1>
 
-      <Section id="profile" title={t('settings.profile')} first defaultOpen={!profile.dueDate || !(profile.heightCm > 0) || !(profile.prePregnancyKg > 0)}>
+      <h2 className="mt-5 px-1 text-sm text-muted">{t('settings.mode')}</h2>
+      <section className="mt-2 rounded-3xl bg-card p-3">
+        <div role="radiogroup" aria-label={t('settings.mode')} className="flex rounded-full bg-bg p-0.5 text-sm">
+          {MODES.map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={s.mode === m} onClick={() => switchMode(m)} className={`flex-1 whitespace-nowrap rounded-full px-2 py-1.5 ${s.mode === m ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
+              {t(`mode.${m}`)}
+            </button>
+          ))}
+        </div>
+      </section>
+      <p className="mt-2 px-1 text-xs leading-relaxed text-muted">{t('settings.modeHint')}</p>
+
+      <Section key={s.mode} id="profile" title={t('settings.profile')} defaultOpen={healthMode ? !profile.sex || !(profile.age > 0) || !(profile.heightCm > 0) : !profile.dueDate || !(profile.heightCm > 0) || !(profile.prePregnancyKg > 0)}>
         <section className="mt-2 divide-y divide-line rounded-3xl bg-card">
-          <Row label={t('settings.dueDate')}>
-            <input type="date" value={profile.dueDate} onChange={(e) => patchProfile({ dueDate: e.target.value })} className={`${input} w-40`} />
-          </Row>
+          {healthMode ? (
+            <Row label={t('settings.sex')}>
+              <div role="radiogroup" aria-label={t('settings.sex')} className="flex rounded-full bg-bg p-0.5 text-xs">
+                {(['female', 'male'] as Sex[]).map((x) => (
+                  <button key={x} type="button" role="radio" aria-checked={profile.sex === x} onClick={() => patchProfile({ sex: x })} className={`whitespace-nowrap rounded-full px-3 py-1.5 ${profile.sex === x ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
+                    {t(`sex.${x}`)}
+                  </button>
+                ))}
+              </div>
+            </Row>
+          ) : (
+            <Row label={t('settings.dueDate')}>
+              <input type="date" value={profile.dueDate} onChange={(e) => patchProfile({ dueDate: e.target.value })} className={`${input} w-40`} />
+            </Row>
+          )}
           <Row label={t('settings.age')}>
             <input type="number" inputMode="numeric" min={0} placeholder="30" value={profile.age || ''} onChange={(e) => patchProfile({ age: Math.round(Number(e.target.value) || 0) })} className={`${input} w-20`} />
           </Row>
           <Row label={`${t('settings.height')} (cm)`}>
-            <input type="number" inputMode="numeric" min={0} placeholder="160" value={profile.heightCm || ''} onChange={(e) => patchProfile({ heightCm: Math.round(Number(e.target.value) || 0) })} className={`${input} w-20`} />
+            <input type="number" inputMode="numeric" min={0} placeholder={healthMode ? '170' : '160'} value={profile.heightCm || ''} onChange={(e) => patchProfile({ heightCm: Math.round(Number(e.target.value) || 0) })} className={`${input} w-20`} />
           </Row>
-          <Row label={`${t('settings.preKg')} (kg)`}>
-            <input type="number" inputMode="decimal" step={0.1} min={0} placeholder="55" value={profile.prePregnancyKg || ''} onChange={(e) => patchProfile({ prePregnancyKg: Math.round((Number(e.target.value) || 0) * 10) / 10 })} className={`${input} w-20`} />
-          </Row>
-          <Row label={t('settings.activity')}>
-            <div className="flex rounded-full bg-bg p-0.5 text-xs">
-              {(['low', 'moderate', 'high'] as Activity[]).map((a) => (
-                <button key={a} type="button" onClick={() => patchProfile({ activity: a })} className={`whitespace-nowrap rounded-full px-2.5 py-1.5 ${profile.activity === a ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
-                  {t(`activity.${a}`)}
-                </button>
-              ))}
+          {!healthMode && (
+            <Row label={`${t('settings.preKg')} (kg)`}>
+              <input type="number" inputMode="decimal" step={0.1} min={0} placeholder="55" value={profile.prePregnancyKg || ''} onChange={(e) => patchProfile({ prePregnancyKg: Math.round((Number(e.target.value) || 0) * 10) / 10 })} className={`${input} w-20`} />
+            </Row>
+          )}
+          {healthMode ? (
+            // Four levels do not fit beside the label on a phone, so they get a line of their own.
+            <div className="px-4 py-3">
+              <p>{t('settings.activity')}</p>
+              <div role="radiogroup" aria-label={t('settings.activity')} className="mt-2 flex rounded-full bg-bg p-0.5 text-xs">
+                {activities.map((a) => (
+                  <button key={a} type="button" role="radio" aria-checked={shownActivity === a} onClick={() => patchProfile({ activity: a })} className={`flex-1 whitespace-nowrap rounded-full px-1 py-1.5 ${shownActivity === a ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
+                    {t(`activity.${a}`)}
+                  </button>
+                ))}
+              </div>
             </div>
-          </Row>
+          ) : (
+            <Row label={t('settings.activity')}>
+              <div role="radiogroup" aria-label={t('settings.activity')} className="flex rounded-full bg-bg p-0.5 text-xs">
+                {activities.map((a) => (
+                  <button key={a} type="button" role="radio" aria-checked={shownActivity === a} onClick={() => patchProfile({ activity: a })} className={`whitespace-nowrap rounded-full px-2.5 py-1.5 ${shownActivity === a ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
+                    {t(`activity.${a}`)}
+                  </button>
+                ))}
+              </div>
+            </Row>
+          )}
+          {healthMode && (
+            <Row label={t('settings.goal')}>
+              <div role="radiogroup" aria-label={t('settings.goal')} className="flex rounded-full bg-bg p-0.5 text-xs">
+                {GOALS.map((g) => (
+                  <button key={g} type="button" role="radio" aria-checked={s.goal === g} onClick={() => updateSettings({ goal: g })} className={`whitespace-nowrap rounded-full px-2.5 py-1.5 ${s.goal === g ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
+                    {t(`goal.${g}`)}
+                  </button>
+                ))}
+              </div>
+            </Row>
+          )}
         </section>
+        {healthMode && health && (
+          <div className="mt-2 space-y-1.5 px-1 text-xs leading-relaxed text-muted">
+            <p>{health.kg !== null ? t('settings.weightFrom', { kg: health.kg }) : t('settings.weightNone')}</p>
+            <p>{t(`goalHint.${s.goal}`)}</p>
+            {health.hold && <p className="text-warn">{t(health.hold === 'minor' ? 'goalHint.minor' : health.hold === 'height' ? 'goalHint.needHeight' : 'goalHint.underweight')}</p>}
+            {health.floored && <p className="text-warn">{t('goalHint.floored')}</p>}
+            <p>{t('settings.activityHint')}</p>
+          </div>
+        )}
       </Section>
 
       <Section id="targets" title={t('settings.targets')}>
-        <p className="mt-1 px-1 text-xs text-muted">{t('settings.targetsHint')}</p>
+        <p className="mt-1 px-1 text-xs text-muted">{t(healthMode ? 'settings.targetsHintHealth' : 'settings.targetsHint')}</p>
         <section className="mt-2 divide-y divide-line rounded-3xl bg-card">
-          {preg.targets.map((tg) => (
-            <Row key={tg.key} label={`${t(`n.${tg.key}` as TKey)}${tg.kind === 'limit' ? ` · ${t('n.limit')}` : ''}`} hint={tg.overridden ? t('settings.reset') : undefined} onHint={tg.overridden ? () => setOverride(tg.key, undefined) : undefined}>
-              <label className="flex items-baseline gap-1">
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min={0}
-                  value={tg.value}
-                  onChange={(e) => {
-                    if (e.target.value !== '') setOverride(tg.key, Number(e.target.value));
-                  }}
-                  onFocus={(e) => e.target.select()}
-                  className={`${input} w-20 ${tg.overridden ? 'text-accent' : ''}`}
-                />
-                <span className="text-xs text-muted">{NUTRIENTS[tg.key].unit}</span>
-              </label>
-            </Row>
-          ))}
+          {plan.targets.map((tg) => {
+            const isEnergy = tg.key === 'energy';
+            return (
+              <Row
+                key={tg.key}
+                label={`${t(`n.${tg.key}` as TKey)}${tg.kind === 'limit' ? ` · ${t(tg.reference ? 'n.reference' : 'n.limit')}` : ''}`}
+                hint={tg.overridden ? t('settings.reset') : undefined}
+                onHint={tg.overridden ? () => setOverride(tg.key, undefined) : undefined}
+              >
+                <label className="flex items-baseline gap-1">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    value={isEnergy ? energy.target(tg) : tg.value}
+                    onChange={(e) => {
+                      // Energy is typed in the unit shown and kept in kcal.
+                      if (e.target.value !== '') setOverride(tg.key, isEnergy ? energyToKcal(energy.unit, Number(e.target.value)) : Number(e.target.value));
+                    }}
+                    onFocus={(e) => e.target.select()}
+                    className={`${input} w-20 ${tg.overridden ? 'text-accent' : ''}`}
+                  />
+                  <span className="text-xs text-muted">{isEnergy ? t(energy.labelKey) : NUTRIENTS[tg.key].unit}</span>
+                </label>
+              </Row>
+            );
+          })}
         </section>
       </Section>
 
-      <h2 className="mt-7 px-1 text-sm text-muted">{t('settings.gdm')}</h2>
-      <p className="mt-1 px-1 text-xs text-muted">{t('settings.gdmHint')}</p>
-      <section className="mt-2 divide-y divide-line rounded-3xl bg-card">
-        <Row label={t('settings.gdm')}>
-          <button type="button" role="switch" aria-checked={s.gdm.enabled} onClick={() => updateSettings({ gdm: { ...s.gdm, enabled: !s.gdm.enabled } })} className={`relative h-6 w-10 rounded-full transition-colors ${s.gdm.enabled ? 'bg-accent' : 'bg-line'}`}>
-            <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-card transition-[left] ${s.gdm.enabled ? 'left-[18px]' : 'left-0.5'}`} />
-          </button>
-        </Row>
-        {s.gdm.enabled && (
-          <>
-            <Row label={t('settings.gdmMain')}>
-              <label className="flex items-baseline gap-1">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  value={s.gdm.mainCarbs}
-                  onChange={(e) => {
-                    if (e.target.value !== '') updateSettings({ gdm: { ...s.gdm, mainCarbs: Math.max(1, Math.round(Number(e.target.value))) } });
-                  }}
-                  onFocus={(e) => e.target.select()}
-                  className={`${input} w-20`}
-                />
-                <span className="text-xs text-muted">g</span>
-              </label>
+      {!healthMode && (
+        <>
+          <h2 className="mt-7 px-1 text-sm text-muted">{t('settings.gdm')}</h2>
+          <p className="mt-1 px-1 text-xs text-muted">{t('settings.gdmHint')}</p>
+          <section className="mt-2 divide-y divide-line rounded-3xl bg-card">
+            <Row label={t('settings.gdm')}>
+              <button type="button" role="switch" aria-checked={s.gdm.enabled} onClick={() => updateSettings({ gdm: { ...s.gdm, enabled: !s.gdm.enabled } })} className={`relative h-6 w-10 rounded-full transition-colors ${s.gdm.enabled ? 'bg-accent' : 'bg-line'}`}>
+                <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-card transition-[left] ${s.gdm.enabled ? 'left-[18px]' : 'left-0.5'}`} />
+              </button>
             </Row>
-            <Row label={t('settings.gdmSnack')}>
-              <label className="flex items-baseline gap-1">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  value={s.gdm.snackCarbs}
-                  onChange={(e) => {
-                    if (e.target.value !== '') updateSettings({ gdm: { ...s.gdm, snackCarbs: Math.max(1, Math.round(Number(e.target.value))) } });
-                  }}
-                  onFocus={(e) => e.target.select()}
-                  className={`${input} w-20`}
-                />
-                <span className="text-xs text-muted">g</span>
-              </label>
-            </Row>
-          </>
-        )}
-      </section>
+            {s.gdm.enabled && (
+              <>
+                <Row label={t('settings.gdmMain')}>
+                  <label className="flex items-baseline gap-1">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      value={s.gdm.mainCarbs}
+                      onChange={(e) => {
+                        if (e.target.value !== '') updateSettings({ gdm: { ...s.gdm, mainCarbs: Math.max(1, Math.round(Number(e.target.value))) } });
+                      }}
+                      onFocus={(e) => e.target.select()}
+                      className={`${input} w-20`}
+                    />
+                    <span className="text-xs text-muted">g</span>
+                  </label>
+                </Row>
+                <Row label={t('settings.gdmSnack')}>
+                  <label className="flex items-baseline gap-1">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      value={s.gdm.snackCarbs}
+                      onChange={(e) => {
+                        if (e.target.value !== '') updateSettings({ gdm: { ...s.gdm, snackCarbs: Math.max(1, Math.round(Number(e.target.value))) } });
+                      }}
+                      onFocus={(e) => e.target.select()}
+                      className={`${input} w-20`}
+                    />
+                    <span className="text-xs text-muted">g</span>
+                  </label>
+                </Row>
+              </>
+            )}
+          </section>
+        </>
+      )}
 
       <Section id="supps" title={t('settings.supps')}>
         <p className="mt-1 px-1 text-xs text-muted">{t('settings.suppHint')}</p>
@@ -333,7 +458,7 @@ export default function Settings() {
                 <input
                   type="text"
                   defaultValue={sp.name}
-                  placeholder={t('supp.multi')}
+                  placeholder={t(healthMode ? 'supp.multiHealth' : 'supp.multi')}
                   onChange={(e) => void db.supplements.update(sp.id, { name: e.target.value.slice(0, 60) })}
                   className="min-w-0 flex-1 rounded-lg bg-bg px-3 py-1.5 outline-none placeholder:text-muted"
                 />
@@ -385,6 +510,15 @@ export default function Settings() {
             ))}
           </div>
         </Row>
+        <Row label={t('settings.energyUnit')}>
+          <div role="radiogroup" aria-label={t('settings.energyUnit')} className="flex rounded-full bg-bg p-0.5 text-sm">
+            {(['kJ', 'kcal'] as EnergyUnit[]).map((u) => (
+              <button key={u} type="button" role="radio" aria-checked={energy.unit === u} onClick={() => updateSettings({ energyUnit: u })} className={`rounded-full px-3 py-1.5 ${energy.unit === u ? 'bg-card font-medium shadow-sm' : 'text-muted'}`}>
+                {t(`unit.${u}`)}
+              </button>
+            ))}
+          </div>
+        </Row>
         <Row label={t('settings.passcode')} hint={t('settings.passcodeHint')}>
           <input type="text" autoComplete="off" autoCapitalize="off" spellCheck={false} value={s.passcode} onChange={(e) => updateSettings({ passcode: e.target.value })} className={`${input} w-32`} />
         </Row>
@@ -418,7 +552,7 @@ export default function Settings() {
       <input ref={scanRef} type="file" accept="image/*" onChange={(e) => void handleScan(e)} hidden />
       {msg && <p className="mt-3 px-1 text-sm text-accent">{msg}</p>}
       <p className="mt-6 px-1 text-xs leading-relaxed text-muted">{t('settings.local')}</p>
-      <p className="mt-3 px-1 text-xs leading-relaxed text-muted">{t('settings.disclaimer')}</p>
+      <p className="mt-3 px-1 text-xs leading-relaxed text-muted">{t(healthMode ? 'settings.disclaimerHealth' : 'settings.disclaimer')}</p>
     </div>
   );
 }
@@ -437,7 +571,8 @@ function cleanProfile(p: Partial<Profile>): Partial<Profile> {
     const v = p[k];
     if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v;
   }
-  if (p.activity === 'low' || p.activity === 'moderate' || p.activity === 'high') out.activity = p.activity;
+  if (p.activity === 'low' || p.activity === 'moderate' || p.activity === 'high' || p.activity === 'intense') out.activity = p.activity;
+  if (p.sex === 'female' || p.sex === 'male') out.sex = p.sex;
   return out;
 }
 
@@ -454,7 +589,7 @@ function cleanNutrients(n: unknown): Supplement['nutrients'] {
  * A collapsible group of settings: the muted heading toggles it. Closed unless `defaultOpen` or opened before;
  * a choice made by hand is kept for the session (see setSectionOpen), so coming back finds it as it was left.
  */
-function Section({ id, title, first, defaultOpen, children }: { id: SettingsSection; title: string; first?: boolean; defaultOpen?: boolean; children: React.ReactNode }) {
+function Section({ id, title, defaultOpen, children }: { id: SettingsSection; title: string; defaultOpen?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(isSectionOpen(id) ?? Boolean(defaultOpen));
   function toggle() {
     setSectionOpen(id, !open);
@@ -462,7 +597,7 @@ function Section({ id, title, first, defaultOpen, children }: { id: SettingsSect
   }
   return (
     <>
-      <h2 className={first ? 'mt-5' : 'mt-7'}>
+      <h2 className="mt-7">
         <button type="button" aria-expanded={open} onClick={toggle} className="-my-1 flex w-full items-center justify-between py-1 pl-1 pr-2 text-sm text-muted">
           <span>{title}</span>
           <ChevronIcon width={16} height={16} className={`transition-transform ${open ? 'rotate-90' : ''}`} />

@@ -1,4 +1,5 @@
 import type { MealSlot, Recommendation } from './api';
+import type { Mode } from './settings';
 
 const KEY = 'food-lens:recs';
 
@@ -11,6 +12,8 @@ export type SlotKey = MealSlot | 'late';
 interface Cached {
   date: string;
   slot: SlotKey;
+  /** Which helper wrote them; absent on entries cached before health mode existed (pregnancy) */
+  mode?: Mode;
   items: Recommendation[];
 }
 
@@ -32,32 +35,32 @@ export function slotOfKey(key: SlotKey): MealSlot {
   return key === 'late' ? 'snack' : key;
 }
 
-/** Day+slot pairs whose automatic fetch already ran (or failed) in this session, so it is not retried on every mount. */
+/** Day+slot+mode triples whose automatic fetch already ran (or failed) in this session, so it is not retried on every mount. */
 const attempted = new Set<string>();
 
-export function markAttempted(date: string, slot: SlotKey): void {
-  attempted.add(`${date}|${slot}`);
+export function markAttempted(date: string, slot: SlotKey, mode: Mode): void {
+  attempted.add(`${date}|${slot}|${mode}`);
 }
 
-export function wasAttempted(date: string, slot: SlotKey): boolean {
-  return attempted.has(`${date}|${slot}`);
+export function wasAttempted(date: string, slot: SlotKey, mode: Mode): boolean {
+  return attempted.has(`${date}|${slot}|${mode}`);
 }
 
-/** The cached recommendations for this day and meal, if any. */
-export function loadRecs(date: string, slot: SlotKey): Recommendation[] | null {
+/** The cached recommendations for this day and meal, if any were written in this mode. */
+export function loadRecs(date: string, slot: SlotKey, mode: Mode): Recommendation[] | null {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
     const c = JSON.parse(raw) as Partial<Cached>;
-    return c.date === date && c.slot === slot && Array.isArray(c.items) && c.items.length > 0 ? c.items : null;
+    return c.date === date && c.slot === slot && (c.mode ?? 'pregnancy') === mode && Array.isArray(c.items) && c.items.length > 0 ? c.items : null;
   } catch {
     return null;
   }
 }
 
-export function saveRecs(date: string, slot: SlotKey, items: Recommendation[]): void {
+export function saveRecs(date: string, slot: SlotKey, mode: Mode, items: Recommendation[]): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ date, slot, items } satisfies Cached));
+    localStorage.setItem(KEY, JSON.stringify({ date, slot, mode, items } satisfies Cached));
   } catch {
     /* storage unavailable */
   }

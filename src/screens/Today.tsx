@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, localDateKey, type Meal } from '../lib/db';
-import { fmt } from '../lib/nutrients';
-import { addNote, deleteNote, setSupplementTaken, updateNote, useDay, useDayNotes, usePregnancy, useWeekAverage } from '../lib/hooks';
-import { DISPLAY_ORDER, PRIORITY, expectedGain } from '../lib/targets';
-import { gdmLimit, setSectionOpen, useSettings } from '../lib/settings';
+import { LATER_KEYS } from '../lib/nutrients';
+import { addNote, deleteNote, latestKgLoaded, setSupplementTaken, updateNote, useDay, useDayNotes, usePlan, useWeekAverage } from '../lib/hooks';
+import { useEnergy } from '../lib/energy';
+import { macroShares } from '../lib/nutrition';
+import { expectedGain } from '../lib/targets';
+import { gdmActive, gdmLimit, getSettings, setSectionOpen, useSettings } from '../lib/settings';
 import { ApiError, recommend, type Recommendation } from '../lib/api';
 import { loadRecs, markAttempted, saveRecs, slotKeyOf, slotOfKey, wasAttempted } from '../lib/recs';
 import { MOODS } from '../lib/moods';
-import { TIPS } from '../lib/tips';
+import { HEALTH_TIPS, TIPS } from '../lib/tips';
 import { useT, type TKey } from '../i18n';
 import AddMealSheet from '../components/AddMealSheet';
 import MealRow from '../components/MealRow';
@@ -30,15 +32,18 @@ function nowState() {
 
 export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props) {
   const t = useT();
-  const { lang, passcode, gdm } = useSettings();
-  const preg = usePregnancy();
+  const settings = useSettings();
+  const { lang, passcode, gdm, mode } = settings;
+  const plan = usePlan();
+  const energyShown = useEnergy();
+  const health = plan.health;
   const [now, setNow] = useState(nowState);
   const [showAll, setShowAll] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [text, setText] = useState('');
   const [recs, setRecs] = useState<Recommendation[] | null>(() => {
     const n = nowState();
-    return loadRecs(n.date, n.key);
+    return loadRecs(n.date, n.key, getSettings().mode);
   });
   const [recsBusy, setRecsBusy] = useState(false);
   const [recsError, setRecsError] = useState('');
@@ -76,17 +81,21 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
   const anyRough = notes.some((n) => n.mood === 1);
   const week = useWeekAverage(true);
   const latestWeight = useLiveQuery(() => db.weights.orderBy('ts').last(), []);
-  const energy = preg.targetOf('energy');
-  const target = energy?.value ?? 0;
-  const eaten = day.totals.energy;
+  const energy = plan.targetOf('energy');
+  // Eaten, target and what is left are all worked out in the unit shown, so the three always add up on screen.
+  const target = energy ? energyShown.target(energy) : 0;
+  const eaten = Number(energyShown.fmt(day.totals.energy));
   const left = target - eaten;
   const pct = target > 0 ? Math.min(100, (eaten / target) * 100) : 0;
   const over = left < 0;
-  const keys = showAll ? DISPLAY_ORDER : PRIORITY[preg.trimester];
-  const profileOk = preg.profile && preg.week !== null;
-  const full = profileOk && preg.profile!.prePregnancyKg > 0 && preg.profile!.heightCm > 0;
-  const gain = full && latestWeight ? latestWeight.kg - preg.profile!.prePregnancyKg : null;
-  const band = full ? expectedGain(preg.profile!, preg.week!) : null;
+  const unit = t(energyShown.labelKey);
+  const keys = showAll ? plan.order : plan.priority;
+  // Pregnancy mode: a due date gives the week. Health mode: sex, age and a logged weight give a personal energy target.
+  const profileOk = mode === 'health' ? health?.personal === true : plan.profile !== null && plan.week !== null;
+  const full = mode === 'pregnancy' && profileOk && plan.profile!.prePregnancyKg > 0 && plan.profile!.heightCm > 0;
+  const gain = full && latestWeight ? latestWeight.kg - plan.profile!.prePregnancyKg : null;
+  const band = full ? expectedGain(plan.profile!, plan.week!) : null;
+  const shares = mode === 'health' ? macroShares(day.totals) : null;
 
   const pickRef = useRef<HTMLInputElement>(null);
 
@@ -100,17 +109,23 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
     if (recsBusy) return;
     const at = now;
     // Only show the answer if the day and meal are still the ones it was asked for.
-    const current = () => nowRef.current.date === at.date && nowRef.current.key === at.key;
+    const current = () => nowRef.current.date === at.date && nowRef.current.key === at.key && getSettings().mode === mode;
     setRecsBusy(true);
     setRecsError('');
     try {
       const targets: Partial<Record<string, number>> = {};
-      for (const tg of preg.targets) targets[tg.key] = tg.value;
+      // Saturated fat, sugars and sodium are left out while older items without those values are in the figures.
+      const skip = day.partial || week.partial ? LATER_KEYS : [];
+      for (const tg of plan.targets) if (!skip.includes(tg.key)) targets[tg.key] = tg.value;
+      const asked = mode;
       const items = await recommend({
         lang,
         passcode,
-        week: preg.week,
-        trimester: preg.week === null ? null : preg.trimester,
+        mode,
+        health: health ? { sex: health.sex, age: health.age, goal: health.appliedGoal } : null,
+        energyUnit: energyShown.unit,
+        week: plan.week,
+        trimester: plan.week === null ? null : plan.trimester,
         avg7: week.loggedDays > 0 ? week.avg : null,
         avgDays: week.loggedDays,
         totals: day.totals,
@@ -127,10 +142,10 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
           .filter(Boolean)
           .join('；')
           .slice(0, 200),
-        gdm: gdm.enabled ? { mainCarbs: gdmLimit(gdm, 'main'), snackCarbs: gdmLimit(gdm, 'snack') } : null,
+        gdm: gdmActive(settings) ? { mainCarbs: gdmLimit(gdm, 'main'), snackCarbs: gdmLimit(gdm, 'snack') } : null,
       });
       if (items.length) {
-        saveRecs(at.date, at.key, items);
+        saveRecs(at.date, at.key, asked, items);
         if (current()) setRecs(items);
       } else if (current()) {
         setRecsError(t('error.generic'));
@@ -149,48 +164,53 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
   fetchRecsRef.current = fetchRecs;
   const haveToday = day.meals.length > 0 || notes.length > 0;
   const idle = recs === null && !recsBusy && !recsError && passcode !== '';
-  const wantRecs = idle && haveToday && !wasAttempted(today, key) && !noteFocus && draft === null;
-  const showAsk = idle && (!haveToday || wasAttempted(today, key));
+  const wantRecs = idle && haveToday && !wasAttempted(today, key, mode) && !noteFocus && draft === null;
+  const showAsk = idle && (!haveToday || wasAttempted(today, key, mode));
   useEffect(() => {
     if (!wantRecs) return;
     // A little longer after a mood tap, so a note typed right after it is included.
     const id = setTimeout(
       () => {
-        markAttempted(today, key);
+        markAttempted(today, key, mode);
         void fetchRecsRef.current(null);
       },
       day.meals.length ? 400 : 3000,
     );
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantRecs, latest?.ts, today, key]);
+  }, [wantRecs, latest?.ts, today, key, mode]);
 
   useEffect(() => {
-    setRecs(loadRecs(today, key));
+    setRecs(loadRecs(today, key, mode));
     setRecsError('');
-  }, [today, key]);
+  }, [today, key, mode]);
 
   return (
     <div className="px-5" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 24px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 192px)' }}>
       <div className="flex items-baseline justify-between gap-3">
         <p className="text-sm text-muted">{new Date().toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', { month: 'long', day: 'numeric', weekday: 'long' })}</p>
         {profileOk && (
-          <p className="shrink-0 text-sm font-medium text-accent">
-            {t('today.week', { w: preg.week! })} · {t(`tri.${preg.trimester}`)}
-          </p>
+          <p className="shrink-0 text-sm font-medium text-accent">{health ? t(`goal.${health.appliedGoal}`) : `${t('today.week', { w: plan.week! })} · ${t(`tri.${plan.trimester}`)}`}</p>
         )}
       </div>
-      {!profileOk && <p className="mt-2 text-xs text-muted">{t('today.noProfile')}</p>}
+      {!profileOk && (mode === 'pregnancy' || latestKgLoaded()) && <p className="mt-2 text-xs text-muted">{t(health ? (health.hold === 'minor' ? 'goalHint.minor' : 'today.noProfileHealth') : 'today.noProfile')}</p>}
 
       <section className="mt-4 rounded-3xl bg-card p-5">
         <div className="flex items-baseline gap-2">
-          <span className="text-5xl font-semibold tabular-nums tracking-tight">{fmt('energy', eaten)}</span>
-          <span className="text-sm text-muted">/ {target} {t('kcal')}</span>
+          <span className="text-5xl font-semibold tabular-nums tracking-tight">{eaten}</span>
+          <span className="text-sm text-muted">/ {target} {unit}</span>
         </div>
         <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-line">
           <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${pct}%` }} />
         </div>
-        <p className="mt-3 text-sm text-muted">{over ? t('today.over', { n: Math.round(-left) }) : t('today.left', { n: Math.round(left) })}</p>
+        <p className="mt-3 text-sm text-muted">{over ? t('today.over', { n: Math.round(-left), unit }) : t('today.left', { n: Math.round(left), unit })}</p>
+        {shares && (
+          <p className="mt-2 text-xs leading-relaxed text-muted">
+            <span className="block tabular-nums">{t('today.macros', { p: shares.protein, c: shares.carbs, f: shares.fat })}</span>
+            <span className="block">{t('today.macrosRef')}</span>
+          </p>
+        )}
+        {health && latestWeight && health.bmi !== null && <p className="mt-2 text-xs tabular-nums text-muted">{t('today.bmi', { kg: latestWeight.kg, bmi: health.bmi.toFixed(1) })}</p>}
         {gain !== null && band && (
           <p className="mt-2 text-xs text-muted">
             {gain < 0 ? t('today.weightLoss', { kg: latestWeight!.kg, n: (-gain).toFixed(1) }) : t('today.weightLine', { kg: latestWeight!.kg, gain: gain.toFixed(1) })} · {t('today.weightBand', { min: band.min.toFixed(1), max: band.max.toFixed(1) })}
@@ -231,7 +251,7 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
                     type="text"
                     autoFocus={freshNoteId === n.id}
                     value={editing ? draft.text : n.text}
-                    placeholder={t('today.moodPlaceholder')}
+                    placeholder={t(mode === 'health' ? 'today.moodPlaceholderHealth' : 'today.moodPlaceholder')}
                     onFocus={() => {
                       setNoteFocus(true);
                       setDraft({ id: n.id, text: n.text });
@@ -258,7 +278,7 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
             })}
           </ul>
         )}
-        {anyRough && <p className="mt-2 text-xs leading-relaxed text-muted">{t('today.moodCare')}</p>}
+        {anyRough && <p className="mt-2 text-xs leading-relaxed text-muted">{t(mode === 'health' ? 'today.moodCareHealth' : 'today.moodCare')}</p>}
       </section>
 
       <section className="mt-4 rounded-3xl bg-card px-5 py-4">
@@ -268,14 +288,15 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
             {showAll ? t('today.less') : t('today.all')}
           </button>
         </div>
-        {!showAll && <p className="text-xs text-muted">{t('today.focus')}</p>}
+        {!showAll && <p className="text-xs text-muted">{t(mode === 'health' ? 'today.focusHealth' : 'today.focus')}</p>}
         <div className="mt-1 divide-y divide-line">
           {keys.map((k) => {
-            const tg = preg.targetOf(k);
+            const tg = plan.targetOf(k);
             return tg ? <NutrientBar key={k} target={tg} value={day.totals[k]} /> : null;
           })}
         </div>
-        {profileOk && <p className="mt-3 text-xs leading-relaxed text-muted">{TIPS[lang][preg.trimester]}</p>}
+        {mode === 'health' && day.partial && <p className="mt-3 text-xs leading-relaxed text-muted">{t('today.partial')}</p>}
+        {health ? <p className="mt-3 text-xs leading-relaxed text-muted">{HEALTH_TIPS[lang][health.appliedGoal]}</p> : profileOk && <p className="mt-3 text-xs leading-relaxed text-muted">{TIPS[lang][plan.trimester]}</p>}
       </section>
 
       {day.supplements.length === 0 ? (
@@ -314,7 +335,7 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
         </section>
       )}
 
-      {day.warnings.length > 0 && (
+      {mode === 'pregnancy' && day.warnings.length > 0 && (
         <section className="mt-4 rounded-3xl bg-warn/10 px-5 py-4">
           <h2 className="flex items-center gap-1.5 text-sm font-medium text-warn">
             <AlertIcon width={16} height={16} /> {t('today.safety')}

@@ -8,7 +8,8 @@ import type { NutrientKey } from './nutrients';
 
 /** Energy: Schofield BMR (MJ/day) for women, by age band, then × PAL, plus pregnancy additions. */
 export const SCHOFIELD_WOMEN = {
-  // 18-30 y: 0.062 × kg + 2.036 ; 30-60 y: 0.034 × kg + 3.538  (MJ/day)
+  // Schofield 18-30 y: 0.062 × kg + 2.036 ; 30-60 y: 0.034 × kg + 3.538  (MJ/day).
+  // Applied by the NRV table's bands: `young` up to and including 30, `middle` from 31.
   young: { a: 0.062, b: 2.036 },
   middle: { a: 0.034, b: 3.538 },
 };

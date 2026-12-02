@@ -3,9 +3,10 @@ import { analyzeMeal, ApiError, estimateItem, type ApiErrorCode, type MealSource
 import { prepareImage, type PreparedImage } from '../lib/image';
 import { db, localDateKey, type AmountUnit, type FoodItem, type Meal } from '../lib/db';
 import { hasSubstance, rescale, totals } from '../lib/nutrition';
-import { fmt } from '../lib/nutrients';
-import { usePregnancy } from '../lib/hooks';
-import { gdmLimit, updateSettings, useSettings } from '../lib/settings';
+import { fmt, lacksLaterNutrients } from '../lib/nutrients';
+import { usePlan } from '../lib/hooks';
+import { useEnergy } from '../lib/energy';
+import { gdmActive, gdmLimit, updateSettings, useSettings } from '../lib/settings';
 import { useT } from '../i18n';
 import { dayLabel, timeKey, timeLabel, timestampOf } from '../lib/date';
 import { AlertIcon, MinusIcon, PlusIcon, XIcon } from '../components/Icons';
@@ -28,8 +29,12 @@ const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 export default function Analyze({ input, onClose }: { input: MealInput; onClose: (saved?: SavedMeal) => void }) {
   const t = useT();
-  const { lang, passcode, gdm } = useSettings();
-  const preg = usePregnancy();
+  const settings = useSettings();
+  const { lang, passcode, gdm } = settings;
+  const plan = usePlan();
+  const energy = useEnergy();
+  const health = settings.mode === 'health';
+  const gdmOn = gdmActive(settings);
   const editing = input.kind === 'edit' ? input.meal : null;
   const [img, setImg] = useState<PreparedImage | null>(null);
   const [phase, setPhase] = useState<Phase>(() =>
@@ -52,8 +57,8 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
   const alive = useRef(true);
   const passcodeRef = useRef(passcode);
   passcodeRef.current = passcode;
-  const trimesterRef = useRef(preg.week === null ? null : preg.trimester);
-  trimesterRef.current = preg.week === null ? null : preg.trimester;
+  const trimesterRef = useRef(plan.week === null ? null : plan.trimester);
+  trimesterRef.current = plan.week === null ? null : plan.trimester;
   const sourceRef = useRef<MealSource | null>(input.kind === 'text' ? { kind: 'text', text: input.text } : null);
 
   useEffect(() => {
@@ -192,7 +197,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
     setSaveError(false);
     try {
       const items = phase.items.filter(hasSubstance);
-      const kind = gdm.enabled ? mealKind : editing?.kind;
+      const kind = gdmOn ? mealKind : editing?.kind;
       // Untouched day and time: an edited meal keeps its stamp and a new meal for today gets the moment it is saved.
       // Otherwise the chosen minute, plus the current seconds so two meals in one minute never share a timestamp
       // (the backup import tells meals apart by it).
@@ -237,7 +242,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
   const canSave = phase.kind === 'result' && phase.items.some(hasSubstance) && busy.size === 0 && !adding?.busy;
   const showSummary = phase.kind === 'result' && phase.summary && !(phase.items.length === 1 && phase.items[0].name === phase.summary);
   const canRetry = phase.kind === 'error' && phase.code !== 'image' && (input.kind === 'text' || img !== null);
-  const carbLimit = gdm.enabled ? gdmLimit(gdm, mealKind) : null;
+  const carbLimit = gdmOn ? gdmLimit(gdm, mealKind) : null;
   const carbOver = tot !== null && carbLimit !== null && tot.carbs > carbLimit;
   const todayKey = localDateKey();
   const unitLabel = (it: FoodItem) => (it.unit === 'ml' ? t('ml') : t('g'));
@@ -348,7 +353,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
                         )}
                       </div>
                       <p className={`shrink-0 tabular-nums ${isBusy ? 'opacity-40' : ''}`}>
-                        {fmt('energy', it.energy)} <span className="text-xs text-muted">{t('kcal')}</span>
+                        {energy.fmt(it.energy)} <span className="text-xs text-muted">{t(energy.labelKey)}</span>
                       </p>
                     </div>
                     <div className="mt-2 flex items-center justify-between">
@@ -432,16 +437,30 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
                 <div className="flex items-baseline justify-between">
                   <span className="text-sm text-muted">{t('analyze.total')}</span>
                   <span className="tabular-nums">
-                    <span className="text-xl font-semibold">{fmt('energy', tot.energy)}</span>
-                    <span className="text-sm text-muted"> {t('kcal')}</span>
+                    <span className="text-xl font-semibold">{energy.fmt(tot.energy)}</span>
+                    <span className="text-sm text-muted"> {t(energy.labelKey)}</span>
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-muted">
-                  {t('n.protein')} {fmt('protein', tot.protein)}g · {t('n.fiber')} {fmt('fiber', tot.fiber)}g · {t('n.iron')} {fmt('iron', tot.iron)}mg · {t('n.calcium')} {fmt('calcium', tot.calcium)}mg · {t('n.folate')} {fmt('folate', tot.folate)}µg
+                  {health ? (
+                    <>
+                      {t('n.protein')} {fmt('protein', tot.protein)}g · {t('n.carbs')} {fmt('carbs', tot.carbs)}g · {t('n.fat')} {fmt('fat', tot.fat)}g · {t('n.fiber')} {fmt('fiber', tot.fiber)}g
+                      {!phase.items.some(lacksLaterNutrients) && (
+                        <>
+                          {' '}
+                          · {t('n.satFat')} {fmt('satFat', tot.satFat)}g · {t('n.sugars')} {fmt('sugars', tot.sugars)}g · {t('n.sodium')} {fmt('sodium', tot.sodium)}mg
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {t('n.protein')} {fmt('protein', tot.protein)}g · {t('n.fiber')} {fmt('fiber', tot.fiber)}g · {t('n.iron')} {fmt('iron', tot.iron)}mg · {t('n.calcium')} {fmt('calcium', tot.calcium)}mg · {t('n.folate')} {fmt('folate', tot.folate)}µg
+                    </>
+                  )}
                 </p>
               </div>
             )}
-            {gdm.enabled && tot && carbLimit !== null && phase.items.length > 0 && (
+            {gdmOn && tot && carbLimit !== null && phase.items.length > 0 && (
               <div className="mt-4 rounded-2xl bg-card px-4 py-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="text-sm text-muted">
@@ -458,7 +477,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
                 {carbOver && <p className="mt-1.5 text-xs text-warn">{t('analyze.carbOver')}</p>}
               </div>
             )}
-            {phase.warnings.length > 0 && (
+            {!health && phase.warnings.length > 0 && (
               <div className="mt-4 rounded-2xl bg-warn/10 px-4 py-3">
                 <p className="flex items-center gap-1.5 text-sm font-medium text-warn">
                   <AlertIcon width={16} height={16} /> {t('analyze.safety')}
@@ -527,7 +546,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
         <div className="fixed inset-x-0 bottom-0 z-10 border-t border-line bg-bg/90 backdrop-blur" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
           <div className="mx-auto max-w-md">
             {saveError && <p className="px-4 pt-3 text-center text-sm text-warn">{t('error.save')}</p>}
-            {gdm.enabled && (
+            {gdmOn && (
               <div className="flex justify-center px-4 pt-3">
                 <div className="flex shrink-0 rounded-full bg-card p-0.5 text-sm">
                   {(['main', 'snack'] as const).map((k) => (

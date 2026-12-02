@@ -1,7 +1,7 @@
 import type { Lang } from '../i18n';
 import type { AmountUnit, Confidence, FoodItem } from './db';
-import { NUTRIENT_KEYS, roundNutrient, type Nutrients } from './nutrients';
-import { getSettings } from './settings';
+import { LATER_KEYS, NUTRIENT_KEYS, roundNutrient, type Nutrients } from './nutrients';
+import { getSettings, type EnergyUnit, type Goal, type Mode, type Sex } from './settings';
 import type { Trimester } from './targets';
 
 export interface Analysis {
@@ -102,9 +102,23 @@ export async function scanLabel(input: { base64: string; mediaType: string; lang
 /** The meal the recommendations are for. */
 export type MealSlot = 'breakfast' | 'lunch' | 'snack' | 'dinner';
 
+/** Who the health-mode suggestions are for. */
+export interface HealthContext {
+  sex: Sex | null;
+  age: number | null;
+  /** The goal the targets follow (never "lose" for someone underweight) */
+  goal: Goal;
+}
+
 export interface RecommendInput {
   lang: Lang;
   passcode: string;
+  /** Which helper answers: the pregnancy one or the general health one */
+  mode: Mode;
+  /** Health mode only */
+  health: HealthContext | null;
+  /** The unit the user reads energy in, so any figure in the answer matches the screen */
+  energyUnit: EnergyUnit;
   week: number | null;
   trimester: Trimester | null;
   /** Average over logged days before today, or null when there is no history */
@@ -142,6 +156,9 @@ export async function recommend(input: RecommendInput): Promise<Recommendation[]
 export interface WeeklyInput {
   lang: Lang;
   passcode: string;
+  mode: Mode;
+  health: HealthContext | null;
+  energyUnit: EnergyUnit;
   week: number | null;
   range: { start: string; end: string };
   /** False while the week is still in progress */
@@ -213,7 +230,12 @@ export function cleanItem(x: unknown): FoodItem {
     confidence: (conf === 'low' || conf === 'medium' || conf === 'high' ? conf : 'medium') as Confidence,
   } as FoodItem;
   if (o.unit === 'ml') item.unit = 'ml';
-  for (const k of NUTRIENT_KEYS) item[k] = roundNutrient(k, num(o[k]));
+  for (const k of NUTRIENT_KEYS) {
+    // Saturated fat, sugars and sodium are missing from items logged before they were estimated (and from an
+    // older Worker's answers): leave them out so "unknown" is not mistaken for zero.
+    if (o[k] === undefined && LATER_KEYS.includes(k)) continue;
+    item[k] = roundNutrient(k, num(o[k]));
+  }
   if (!item.energy && typeof o.calories === 'number') item.energy = roundNutrient('energy', num(o.calories));
   return item;
 }

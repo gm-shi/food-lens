@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db, localDateKey, type Meal, type Mood, type Supplement } from './db';
 import { addDays, daysBetween } from './date';
 import { totals } from './nutrition';
-import { NUTRIENT_KEYS, zeroNutrients, type Nutrients } from './nutrients';
+import { lacksLaterNutrients, NUTRIENT_KEYS, zeroNutrients, type Nutrients } from './nutrients';
 
 export interface WeekStats {
   start: string;
@@ -22,6 +22,8 @@ export interface WeekStats {
   moods: Mood[];
   moodTexts: string[];
   warnings: string[];
+  /** Some items in the week were logged before saturated fat, sugars and sodium were estimated, so those averages fall short */
+  partial: boolean;
 }
 
 /** Intake, weight and mood over one Monday-to-Sunday week. */
@@ -63,5 +65,6 @@ export function useWeekStats(start: string): WeekStats {
     moods: notes.map((n) => n.mood),
     moodTexts: notes.map((n) => n.text.trim()).filter(Boolean),
     warnings: [...new Set(meals.flatMap((m) => m.warnings ?? []))],
+    partial: meals.some((m) => m.items.some(lacksLaterNutrients)),
   };
 }

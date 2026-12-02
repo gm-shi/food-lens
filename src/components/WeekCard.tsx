@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, weeklySummary } from '../lib/api';
 import { localDateKey } from '../lib/db';
 import { addDays, parseDateKey, weekStartOf } from '../lib/date';
-import { fmt } from '../lib/nutrients';
-import { pregnancyFor } from '../lib/hooks';
+import { LATER_KEYS } from '../lib/nutrients';
+import { planFor, useLatestKg } from '../lib/hooks';
+import { useEnergy } from '../lib/energy';
 import { MOODS } from '../lib/moods';
-import { gdmLimit, useSettings } from '../lib/settings';
-import { DISPLAY_ORDER, PRIORITY } from '../lib/targets';
+import { gdmActive, gdmLimit, useSettings } from '../lib/settings';
 import { useWeekStats } from '../lib/week';
 import { loadWeekly, markWeeklyAttempted, saveWeekly, wasWeeklyAttempted, type WeeklyText } from '../lib/weekly';
 import { useT, type Lang } from '../i18n';
@@ -30,40 +30,52 @@ function signed(n: number): string {
 export default function WeekCard({ start, onChange }: { start: string; onChange: (start: string) => void }) {
   const t = useT();
   const settings = useSettings();
-  const { lang, passcode, gdm } = settings;
+  const { lang, passcode, gdm, mode } = settings;
+  const energyShown = useEnergy();
+  const latestKg = useLatestKg();
   const stats = useWeekStats(start);
   const prev = useWeekStats(addDays(start, -7));
   // Targets and priorities as they stood in the week shown: an earlier week may fall in an earlier trimester.
-  const preg = pregnancyFor(settings, Math.min(Date.now(), parseDateKey(stats.end).getTime()));
+  // (Health mode has one set of targets, from the latest logged weight.)
+  const plan = planFor(settings, Math.min(Date.now(), parseDateKey(stats.end).getTime()), latestKg);
+  const health = plan.health;
   const thisWeek = weekStartOf(localDateKey());
   const isThis = start === thisWeek;
   const isLast = start === addDays(thisWeek, -7);
   const [showAll, setShowAll] = useState(false);
-  const [text, setText] = useState<WeeklyText | null>(() => loadWeekly(start));
+  const [text, setText] = useState<WeeklyText | null>(() => loadWeekly(start, mode));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const startRef = useRef(start);
-  startRef.current = start;
+  // The week and mode on screen, so an answer that arrives after either changed is saved but not shown.
+  const shownRef = useRef(`${start}|${mode}`);
+  shownRef.current = `${start}|${mode}`;
 
   useEffect(() => {
-    setText(loadWeekly(start));
+    setText(loadWeekly(start, mode));
     setError('');
     setBusy(false);
-  }, [start]);
+  }, [start, mode]);
 
   async function generate() {
     if (busy || stats.loggedDays === 0) return;
     const s = start;
+    const asked = mode;
+    const here = () => shownRef.current === `${s}|${asked}`;
     setBusy(true);
     setError('');
     try {
       const targets: Partial<Record<string, number>> = {};
-      for (const tg of preg.targets) targets[tg.key] = tg.value;
+      // Saturated fat, sugars and sodium are left out while either week holds older items without those values.
+      const skip = stats.partial || prev.partial ? LATER_KEYS : [];
+      for (const tg of plan.targets) if (!skip.includes(tg.key)) targets[tg.key] = tg.value;
       const moods = stats.moods;
       const r = await weeklySummary({
         lang,
         passcode,
-        week: preg.week,
+        mode,
+        health: health ? { sex: health.sex, age: health.age, goal: health.appliedGoal } : null,
+        energyUnit: energyShown.unit,
+        week: plan.week,
         range: { start: stats.start, end: stats.end },
         complete: stats.complete,
         daysElapsed: stats.daysElapsed,
@@ -77,17 +89,18 @@ export default function WeekCard({ start, onChange }: { start: string; onChange:
         moodAvg: moods.length ? moods.reduce((a, b) => a + b, 0) / moods.length : null,
         moodLow: moods.filter((m) => m <= 2).length,
         moodNotes: stats.moodTexts.slice(-5),
-        warnings: stats.warnings.slice(0, 4),
-        gdm: gdm.enabled ? { mainCarbs: gdmLimit(gdm, 'main'), snackCarbs: gdmLimit(gdm, 'snack') } : null,
+        // Pregnancy food-safety notes stay with the meals but are no part of a health-mode summary.
+        warnings: mode === 'health' ? [] : stats.warnings.slice(0, 4),
+        gdm: gdmActive(settings) ? { mainCarbs: gdmLimit(gdm, 'main'), snackCarbs: gdmLimit(gdm, 'snack') } : null,
       });
       const saved = { ...r, lang, loggedDays: stats.loggedDays, mealsCount: stats.mealsCount, complete: stats.complete };
-      saveWeekly(s, saved);
-      if (startRef.current === s) setText({ ...saved, at: Date.now() });
+      saveWeekly(s, asked, saved);
+      if (here()) setText({ ...saved, at: Date.now() });
     } catch (e) {
       const code = e instanceof ApiError ? e.code : 'server';
-      if (startRef.current === s) setError(t(code === 'server' || code === 'refused' ? 'error.generic' : `error.${code}`));
+      if (here()) setError(t(code === 'server' || code === 'refused' ? 'error.generic' : `error.${code}`));
     } finally {
-      if (startRef.current === s) setBusy(false);
+      if (here()) setBusy(false);
     }
   }
 
@@ -96,7 +109,7 @@ export default function WeekCard({ start, onChange }: { start: string; onChange:
   // Write the summary once by itself for a finished week with a few days logged; otherwise on request.
   const generateRef = useRef(generate);
   generateRef.current = generate;
-  const autoKey = `${start}|${lang}|${stats.loggedDays}|${stats.mealsCount}`;
+  const autoKey = `${start}|${lang}|${mode}|${stats.loggedDays}|${stats.mealsCount}`;
   const wantAuto = stale && !busy && !error && passcode !== '' && stats.complete && stats.loggedDays >= 2 && !wasWeeklyAttempted(autoKey);
   useEffect(() => {
     if (!wantAuto) return;
@@ -107,8 +120,8 @@ export default function WeekCard({ start, onChange }: { start: string; onChange:
     return () => clearTimeout(id);
   }, [wantAuto, autoKey]);
 
-  const energy = preg.targetOf('energy');
-  const keys = showAll ? DISPLAY_ORDER : PRIORITY[preg.trimester];
+  const energy = plan.targetOf('energy');
+  const keys = showAll ? plan.order : plan.priority;
   const range = rangeLabel(stats.start, stats.end, lang);
   const moodCounts = MOODS.slice()
     .reverse()
@@ -138,16 +151,17 @@ export default function WeekCard({ start, onChange }: { start: string; onChange:
         <>
           {energy && (
             <p className="mt-3 text-sm text-muted">
-              {t('n.energy')} <span className="tabular-nums text-ink">{fmt('energy', stats.avg.energy)}</span> / {energy.value} {t('kcal')}
-              {prev.loggedDays > 0 && <span className="tabular-nums"> · {t('week.vsLast', { d: signed(Math.round(stats.avg.energy - prev.avg.energy)) })}</span>}
+              {t('n.energy')} <span className="tabular-nums text-ink">{energyShown.fmt(stats.avg.energy)}</span> / {energyShown.target(energy)} {t(energyShown.labelKey)}
+              {prev.loggedDays > 0 && <span className="tabular-nums"> · {t('week.vsLast', { d: signed(Number(energyShown.fmt(stats.avg.energy)) - Number(energyShown.fmt(prev.avg.energy))) })}</span>}
             </p>
           )}
           <div className="mt-1 divide-y divide-line">
             {keys.map((k) => {
-              const tg = preg.targetOf(k);
+              const tg = plan.targetOf(k);
               return tg ? <NutrientBar key={k} target={tg} value={stats.avg[k]} compact /> : null;
             })}
           </div>
+          {mode === 'health' && stats.partial && <p className="mt-2 text-xs leading-relaxed text-muted">{t('week.partial')}</p>}
           <button type="button" onClick={() => setShowAll((v) => !v)} className="py-1 text-sm text-accent">
             {showAll ? t('today.less') : t('today.all')}
           </button>
