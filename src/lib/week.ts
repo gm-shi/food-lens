@@ -3,6 +3,8 @@ import { db, localDateKey, type Meal, type Mood, type Supplement } from './db';
 import { addDays, daysBetween } from './date';
 import { totals } from './nutrition';
 import { lacksLaterNutrients, NUTRIENT_KEYS, zeroNutrients, type Nutrients } from './nutrients';
+import { useWaterStart } from './hooks';
+import { drinksMl } from './targets';
 
 export interface WeekStats {
   start: string;
@@ -24,6 +26,11 @@ export interface WeekStats {
   warnings: string[];
   /** Some items in the week were logged before saturated fat, sugars and sodium were estimated, so those averages fall short */
   partial: boolean;
+  /**
+   * Average daily fluids in mL (water button plus drinks among the logged foods) over the days that have a meal
+   * or a water entry, counting only days since the water log came into use; null when the week has none.
+   */
+  fluidAvg: number | null;
 }
 
 /** Intake, weight and mood over one Monday-to-Sunday week. */
@@ -48,6 +55,16 @@ export function useWeekStats(start: string): WeekStats {
     for (const k of NUTRIENT_KEYS) avg[k] += tot[k] / logged.length;
     caffeineMax = Math.max(caffeineMax, tot.caffeine);
   }
+  // Fluids per day: a day counts once it has a meal or a water entry, so a day of meals with no drink logged pulls the average down as it should.
+  const waters = useLiveQuery(() => db.waters.where('date').between(start, end, true, true).toArray(), [start, end]) ?? [];
+  const waterStart = useWaterStart();
+  const fluidByDay = new Map<string, number>();
+  if (waterStart !== null) {
+    for (const [d, list] of byDay) if (d >= waterStart) fluidByDay.set(d, drinksMl(list.flatMap((m) => m.items)));
+    for (const w of waters) fluidByDay.set(w.date, (fluidByDay.get(w.date) ?? 0) + w.ml);
+  }
+  const fluidAvg = fluidByDay.size ? Math.round([...fluidByDay.values()].reduce((a, b) => a + b, 0) / fluidByDay.size) : null;
+
   const today = localDateKey();
   const complete = end < today;
   const first = weights[0];
@@ -66,5 +83,6 @@ export function useWeekStats(start: string): WeekStats {
     moodTexts: notes.map((n) => n.text.trim()).filter(Boolean),
     warnings: [...new Set(meals.flatMap((m) => m.warnings ?? []))],
     partial: meals.some((m) => m.items.some(lacksLaterNutrients)),
+    fluidAvg,
   };
 }

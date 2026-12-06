@@ -105,6 +105,15 @@ export const GOAL_PROTEIN_PER_KG = 1.6;
 /** The NRVs set no gram limit for protein and suggest 25% of energy as a prudent upper level. */
 export const PROTEIN_MAX_ENERGY_SHARE = 0.25;
 
+/**
+ * Fluids, adults 19 and over: AI 2.6 L/day for men (about 10 cups) and 2.1 L/day for women (about 8 cups), the
+ * same in every adult age band (NHMRC NRV "Water", eatforhealth.gov.au/nutrient-reference-values/nutrients/water).
+ * The figure is for all fluids, "including plain water, milk and other drinks". Read on the page 2026-12-06.
+ */
+export const FLUIDS_ML: Record<Sex, number> = { male: 2600, female: 2100 };
+/** A cup in the NRV's "about 10 cups" is 250 mL. */
+export const CUP_ML = 250;
+
 /** Protein RDI in g per kg body weight, and for the reference adult (76 kg man, 61 kg woman) in g/day. */
 export const PROTEIN_RDI: Record<Sex, { perKg: number; perKgOver70: number; grams: number; gramsOver70: number }> = {
   male: { perKg: 0.84, perKgOver70: 1.07, grams: 64, gramsOver70: 81 },

@@ -51,6 +51,12 @@ export const NRV: Partial<Record<NutrientKey, Nrv>> = {
   caffeine: { value: 200, kind: 'limit' },
 };
 
+/**
+ * Fluids in pregnancy, 19-50 y: AI 2.3 L/day, about 9 cups (NHMRC NRV "Water"). The figure is for all fluids,
+ * "including plain water, milk and other drinks"; water in food is on top of it. Read on the page 2026-12-06.
+ */
+export const PREGNANCY_FLUIDS_ML = 2300;
+
 /** Gestational weight gain by pre-pregnancy BMI (kg total; kg/week in trimesters 2-3). */
 export interface GainBand {
   totalMin: number;

@@ -11,8 +11,11 @@ import { useT } from '../i18n';
 import { dayLabel, timeKey, timeLabel, timestampOf } from '../lib/date';
 import { AlertIcon, MinusIcon, PlusIcon, XIcon } from '../components/Icons';
 
-/** A new meal may name the day it is for (adding to an earlier day from History); the default is today. */
-export type MealInput = { kind: 'photo'; file: File; date?: string } | { kind: 'text'; text: string; date?: string } | { kind: 'edit'; meal: Meal };
+/**
+ * A new meal may name the day it is for (adding to an earlier day from History); the default is today.
+ * `photos` is several pictures of one meal, analysed together into one entry.
+ */
+export type MealInput = { kind: 'photo'; file: File; date?: string } | { kind: 'photos'; files: File[]; date?: string } | { kind: 'text'; text: string; date?: string } | { kind: 'edit'; meal: Meal };
 
 /** Told to the caller when a meal was saved: the day it went to. */
 export interface SavedMeal {
@@ -36,7 +39,9 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
   const health = settings.mode === 'health';
   const gdmOn = gdmActive(settings);
   const editing = input.kind === 'edit' ? input.meal : null;
-  const [img, setImg] = useState<PreparedImage | null>(null);
+  const [imgs, setImgs] = useState<PreparedImage[]>([]);
+  /** The first photo: the preview of a single-photo meal, and the thumbnail a saved meal keeps. */
+  const img = imgs[0] ?? null;
   const [phase, setPhase] = useState<Phase>(() =>
     editing ? { kind: 'result', basis: editing.items, items: editing.items, summary: editing.summary, isFood: editing.items.length > 0, warnings: editing.warnings ?? [] } : { kind: 'preparing' },
   );
@@ -90,10 +95,34 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
       const id = setTimeout(() => void run(''), 0);
       return () => clearTimeout(id);
     }
+    if (input.kind === 'photos') {
+      // One after another, so ten full-size photos are never decoded at once. A photo that will not open is left out.
+      void (async () => {
+        const ready: PreparedImage[] = [];
+        for (const f of input.files) {
+          try {
+            ready.push(await prepareImage(f));
+          } catch {
+            /* skip this one */
+          }
+          if (cancelled) return;
+        }
+        if (!ready.length) {
+          setPhase({ kind: 'error', code: 'image' });
+          return;
+        }
+        setImgs(ready);
+        sourceRef.current = ready.length === 1 ? { kind: 'photo', base64: ready[0].base64, mediaType: ready[0].mediaType } : { kind: 'photos', images: ready.map((p) => ({ base64: p.base64, mediaType: p.mediaType })) };
+        void run('');
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
     prepareImage(input.file)
       .then((p) => {
         if (cancelled) return;
-        setImg(p);
+        setImgs([p]);
         sourceRef.current = { kind: 'photo', base64: p.base64, mediaType: p.mediaType };
         void run('');
       })
@@ -262,6 +291,15 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
           <div className="overflow-hidden rounded-3xl bg-line" style={{ aspectRatio: '4 / 3' }}>
             {img && <img src={img.preview} alt="" className="h-full w-full object-cover" />}
           </div>
+        ) : input.kind === 'photos' ? (
+          // Several photos of one meal: a strip to swipe through.
+          <div className="flex snap-x gap-2 overflow-x-auto">
+            {(imgs.length ? imgs : input.files).map((p, i) => (
+              <div key={i} className="h-40 w-40 shrink-0 snap-start overflow-hidden rounded-3xl bg-line">
+                {'preview' in p && <img src={p.preview} alt="" className="h-full w-full object-cover" />}
+              </div>
+            ))}
+          </div>
         ) : input.kind === 'text' ? (
           <div className="rounded-3xl bg-card px-5 py-4">
             <p className="text-xs text-muted">{t('analyze.fromText')}</p>
@@ -278,7 +316,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
         {(phase.kind === 'preparing' || phase.kind === 'loading') && (
           <div className="py-10 text-center">
             <div className="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-line border-t-accent" />
-            <p className="mt-4 font-medium">{phase.kind === 'preparing' ? t('analyze.preparing') : t('analyze.loading')}</p>
+            <p className="mt-4 font-medium">{phase.kind === 'preparing' ? t('analyze.preparing') : imgs.length > 1 ? t('analyze.loadingMany', { n: imgs.length }) : t('analyze.loading')}</p>
             {phase.kind === 'loading' && <p className="mt-1 text-sm text-muted">{t('analyze.loadingHint')}</p>}
           </div>
         )}

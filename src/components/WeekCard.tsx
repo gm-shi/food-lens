@@ -92,6 +92,7 @@ export default function WeekCard({ start, onChange }: { start: string; onChange:
         // Pregnancy food-safety notes stay with the meals but are no part of a health-mode summary.
         warnings: mode === 'health' ? [] : stats.warnings.slice(0, 4),
         gdm: gdmActive(settings) ? { mainCarbs: gdmLimit(gdm, 'main'), snackCarbs: gdmLimit(gdm, 'snack') } : null,
+        fluids: stats.fluidAvg !== null ? { avg: stats.fluidAvg, target: plan.fluid.ml } : null,
       });
       const saved = { ...r, lang, loggedDays: stats.loggedDays, mealsCount: stats.mealsCount, complete: stats.complete };
       saveWeekly(s, asked, saved);
@@ -153,6 +154,11 @@ export default function WeekCard({ start, onChange }: { start: string; onChange:
             <p className="mt-3 text-sm text-muted">
               {t('n.energy')} <span className="tabular-nums text-ink">{energyShown.fmt(stats.avg.energy)}</span> / {energyShown.target(energy)} {t(energyShown.labelKey)}
               {prev.loggedDays > 0 && <span className="tabular-nums"> · {t('week.vsLast', { d: signed(Number(energyShown.fmt(stats.avg.energy)) - Number(energyShown.fmt(prev.avg.energy))) })}</span>}
+            </p>
+          )}
+          {stats.fluidAvg !== null && (
+            <p className="mt-1 text-sm text-muted">
+              {t('week.fluids')} <span className="tabular-nums text-ink">{stats.fluidAvg}</span> / {plan.fluid.ml} ml
             </p>
           )}
           <div className="mt-1 divide-y divide-line">

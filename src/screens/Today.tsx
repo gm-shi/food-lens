@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, localDateKey, type Meal } from '../lib/db';
 import { LATER_KEYS } from '../lib/nutrients';
-import { addNote, deleteNote, latestKgLoaded, setSupplementTaken, updateNote, useDay, useDayNotes, usePlan, useWeekAverage } from '../lib/hooks';
+import { addNote, addWater, deleteNote, latestKgLoaded, setSupplementTaken, undoWater, updateNote, useDay, useDayNotes, usePlan, useWaterStart, useWeekAverage } from '../lib/hooks';
+import { CUP_ML } from '../lib/nrvHealth';
 import { useEnergy } from '../lib/energy';
 import { macroShares } from '../lib/nutrition';
 import { expectedGain } from '../lib/targets';
@@ -19,11 +20,15 @@ import { AlertIcon, CheckIcon, PhotoIcon, XIcon } from '../components/Icons';
 import { timeKey, timeLabel } from '../lib/date';
 
 interface Props {
-  onPick: (f: File) => void;
+  /** One photo, or several picked together */
+  onPick: (files: File[]) => void;
   onText: (text: string) => void;
   onEdit: (meal: Meal) => void;
   onOpenSettings: () => void;
 }
+
+/** One tap of the water card: a glass, or a bottle. */
+const WATER_SIZES = [250, 500];
 
 /** The current day and the meal coming up, kept fresh while the app stays open. */
 function nowState() {
@@ -76,6 +81,7 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
   }, []);
 
   const day = useDay(today);
+  const waterStart = useWaterStart();
   const notes = useDayNotes(today);
   const latest = notes.length ? notes[notes.length - 1] : null;
   const anyRough = notes.some((n) => n.mood === 1);
@@ -100,9 +106,9 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
   const pickRef = useRef<HTMLInputElement>(null);
 
   function handle(e: ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (f) onPick(f);
+    if (files.length) onPick(files);
   }
 
   async function fetchRecs(previous: Recommendation[] | null) {
@@ -143,6 +149,8 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
           .join('；')
           .slice(0, 200),
         gdm: gdmActive(settings) ? { mainCarbs: gdmLimit(gdm, 'main'), snackCarbs: gdmLimit(gdm, 'snack') } : null,
+        // Only for someone who uses the water log, and once something was drunk or eaten today: otherwise a low figure says nothing about the person.
+        fluids: waterStart !== null && (day.fluids.total > 0 || day.meals.length > 0) ? { ml: day.fluids.total, target: plan.fluid.ml } : null,
       });
       if (items.length) {
         saveRecs(at.date, at.key, asked, items);
@@ -216,6 +224,31 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
             {gain < 0 ? t('today.weightLoss', { kg: latestWeight!.kg, n: (-gain).toFixed(1) }) : t('today.weightLine', { kg: latestWeight!.kg, gain: gain.toFixed(1) })} · {t('today.weightBand', { min: band.min.toFixed(1), max: band.max.toFixed(1) })}
           </p>
         )}
+      </section>
+
+      <section className="mt-4 rounded-3xl bg-card px-5 py-4">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="font-medium">{t('water.title')}</h2>
+          <p className={`text-sm tabular-nums ${day.fluids.total >= plan.fluid.ml ? 'text-accent' : ''}`}>
+            {day.fluids.total} <span className="text-muted">/ {plan.fluid.ml} ml</span>
+          </p>
+        </div>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
+          <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.min(100, (day.fluids.total / plan.fluid.ml) * 100)}%` }} />
+        </div>
+        <p className="mt-2 text-xs tabular-nums text-muted">{day.fluids.total > 0 ? t('water.split', { w: day.fluids.water, d: day.fluids.drinks }) : t('water.cups', { n: Math.round(plan.fluid.ml / CUP_ML) })}</p>
+        <div className="mt-3 flex items-center gap-2">
+          {WATER_SIZES.map((ml) => (
+            <button key={ml} type="button" aria-label={t('water.add', { n: ml })} onClick={() => void addWater(today, ml)} className="rounded-full bg-accent-soft px-4 py-2 text-sm tabular-nums text-accent active:scale-95">
+              +{ml} ml
+            </button>
+          ))}
+          {day.waters.length > 0 && (
+            <button type="button" onClick={() => void undoWater(today)} className="ml-auto px-2 py-2 text-sm text-muted">
+              {t('water.undo')}
+            </button>
+          )}
+        </div>
       </section>
 
       <section className="mt-4 rounded-3xl bg-card px-5 py-4">
@@ -397,7 +430,7 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
         )}
       </section>
 
-      <input ref={pickRef} type="file" accept="image/*" onChange={handle} hidden />
+      <input ref={pickRef} type="file" accept="image/*" multiple onChange={handle} hidden />
 
       <div className="pointer-events-none fixed inset-x-0 z-10 flex flex-col items-center gap-2" style={{ bottom: 'calc(env(safe-area-inset-bottom) + 72px)' }}>
         <button

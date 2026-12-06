@@ -53,6 +53,15 @@ export interface SupplementLog {
   supplementId: number;
 }
 
+/** One tap of the water button: plain water drunk, apart from the drinks that are logged with meals. */
+export interface WaterEntry {
+  id: number;
+  /** Local calendar day, YYYY-MM-DD */
+  date: string;
+  ts: number;
+  ml: number;
+}
+
 export type Mood = 1 | 2 | 3 | 4 | 5;
 
 export interface Note {
@@ -70,6 +79,7 @@ export const db = new Dexie('food-lens') as Dexie & {
   supplements: EntityTable<Supplement, 'id'>;
   supplementLogs: EntityTable<SupplementLog, 'id'>;
   notes: EntityTable<Note, 'id'>;
+  waters: EntityTable<WaterEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -123,6 +133,16 @@ db.version(4)
     const old = (await tx.table('dayNotes').toArray()) as { date: string; mood: Mood; text: string; ts: number }[];
     if (old.length) await tx.table('notes').bulkAdd(old.map((n) => ({ date: n.date, ts: n.ts, mood: n.mood, text: n.text })));
   });
+
+// v5: the water log.
+db.version(5).stores({
+  meals: '++id, date, ts',
+  weights: '++id, &date, ts',
+  supplements: '++id',
+  supplementLogs: '++id, date, [date+supplementId]',
+  notes: '++id, date, ts',
+  waters: '++id, date, ts',
+});
 
 export function localDateKey(ts: number = Date.now()): string {
   const d = new Date(ts);
