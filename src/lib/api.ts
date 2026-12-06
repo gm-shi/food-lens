@@ -250,6 +250,7 @@ export function cleanItem(x: unknown): FoodItem {
     confidence: (conf === 'low' || conf === 'medium' || conf === 'high' ? conf : 'medium') as Confidence,
   } as FoodItem;
   if (o.unit === 'ml') item.unit = 'ml';
+  if (typeof o.drink === 'boolean') item.drink = o.drink;
   for (const k of NUTRIENT_KEYS) {
     // Saturated fat, sugars and sodium are missing from items logged before they were estimated (and from an
     // older Worker's answers): leave them out so "unknown" is not mistaken for zero.

@@ -1,3 +1,4 @@
+import type { FoodItem } from './db';
 import { KJ_PER_KCAL } from './energy';
 import { NUTRIENTS, type NutrientKey } from './nutrients';
 import { ENERGY_ADD_MJ, KCAL_PER_MJ, NRV, PAL, PREGNANCY_FLUIDS_ML, SCHOFIELD_WOMEN, T1_GAIN, WEIGHT_GAIN, type GainBand } from './nrv';
@@ -275,9 +276,23 @@ export function fluidTarget(s: Pick<Settings, 'mode' | 'profile' | 'fluidOverrid
   return { ml: sex ? FLUIDS_ML[sex] : Math.max(FLUIDS_ML.male, FLUIDS_ML.female), overridden: false };
 }
 
-/** Millilitres of drink among logged foods: every item measured in mL (water, milk, tea, coffee, juice, soup). */
-export function drinksMl(items: { grams: number; unit?: 'g' | 'ml' }[]): number {
+/**
+ * Liquids that are measured in mL but not drunk: a hot pot soup base, sauces, dressings. Only for items logged
+ * before the analysis answered that question itself (no `drink` flag).
+ */
+const NOT_DRUNK = /汤底|锅底|底料|火锅|锅$|蘸料|调料|酱油|酱汁|hot ?pot|soup base|broth base|sauce|dressing|gravy|marinade/i;
+
+type Liquid = Pick<FoodItem, 'name' | 'grams' | 'unit' | 'drink'>;
+
+/** Whether a logged item counts as fluid: measured in mL and something that is drunk. */
+export function isDrink(i: Liquid): boolean {
+  if (i.unit !== 'ml') return false;
+  return i.drink ?? !NOT_DRUNK.test(i.name);
+}
+
+/** Millilitres of drink among logged foods (water, milk, tea, coffee, juice, a soup served to be drunk). */
+export function drinksMl(items: Liquid[]): number {
   let ml = 0;
-  for (const i of items) if (i.unit === 'ml' && i.grams > 0) ml += i.grams;
+  for (const i of items) if (isDrink(i) && i.grams > 0) ml += i.grams;
   return Math.round(ml);
 }

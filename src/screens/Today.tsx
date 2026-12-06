@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, localDateKey, type Meal } from '../lib/db';
 import { LATER_KEYS } from '../lib/nutrients';
@@ -16,7 +16,7 @@ import { useT, type TKey } from '../i18n';
 import AddMealSheet from '../components/AddMealSheet';
 import MealRow from '../components/MealRow';
 import NutrientBar from '../components/NutrientBar';
-import { AlertIcon, CheckIcon, PhotoIcon, XIcon } from '../components/Icons';
+import { AlertIcon, CheckIcon, PhotoIcon, PlusIcon, XIcon } from '../components/Icons';
 import { timeKey, timeLabel } from '../lib/date';
 
 interface Props {
@@ -29,6 +29,8 @@ interface Props {
 
 /** One tap of the water card: a glass, or a bottle. */
 const WATER_SIZES = [250, 500];
+/** The most one typed water entry may be, in mL: enough for a day entered in one go, and a guard against a slip of the finger. */
+const WATER_MAX = 5000;
 
 /** The current day and the meal coming up, kept fresh while the app stays open. */
 function nowState() {
@@ -55,6 +57,7 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
   const [draft, setDraft] = useState<{ id: number; text: string } | null>(null);
   const [noteFocus, setNoteFocus] = useState(false);
   const [freshNoteId, setFreshNoteId] = useState<number | null>(null);
+  const [customWater, setCustomWater] = useState('');
   const today = now.date;
   const key = now.key;
   const slot = slotOfKey(key);
@@ -102,6 +105,19 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
   const gain = full && latestWeight ? latestWeight.kg - plan.profile!.prePregnancyKg : null;
   const band = full ? expectedGain(plan.profile!, plan.week!) : null;
   const shares = mode === 'health' ? macroShares(day.totals) : null;
+
+  const customMl = Number(customWater);
+  const customOk = customMl > 0 && customMl <= WATER_MAX;
+  const lastWater = day.waters.length ? day.waters[day.waters.length - 1] : null;
+
+  function addCustomWater(e: FormEvent) {
+    e.preventDefault();
+    if (!customOk) return;
+    void addWater(today, customMl);
+    setCustomWater('');
+    // Close the keyboard so the new total is in view.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }
 
   const pickRef = useRef<HTMLInputElement>(null);
 
@@ -226,54 +242,79 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
         )}
       </section>
 
-      <section className="mt-4 rounded-3xl bg-card px-5 py-4">
-        <div className="flex items-baseline justify-between gap-3">
+      <div className="mt-4 grid grid-cols-2 gap-3">
+        <section className="flex flex-col rounded-3xl bg-card p-4">
           <h2 className="font-medium">{t('water.title')}</h2>
-          <p className={`text-sm tabular-nums ${day.fluids.total >= plan.fluid.ml ? 'text-accent' : ''}`}>
-            {day.fluids.total} <span className="text-muted">/ {plan.fluid.ml} ml</span>
+          <p className="mt-1 tabular-nums">
+            <span className={`text-2xl font-semibold tracking-tight ${day.fluids.total >= plan.fluid.ml ? 'text-accent' : ''}`}>{day.fluids.total}</span>
+            {' '}
+            <span className="whitespace-nowrap text-xs text-muted">/ {plan.fluid.ml} ml</span>
           </p>
-        </div>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
-          <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.min(100, (day.fluids.total / plan.fluid.ml) * 100)}%` }} />
-        </div>
-        <p className="mt-2 text-xs tabular-nums text-muted">{day.fluids.total > 0 ? t('water.split', { w: day.fluids.water, d: day.fluids.drinks }) : t('water.cups', { n: Math.round(plan.fluid.ml / CUP_ML) })}</p>
-        <div className="mt-3 flex items-center gap-2">
-          {WATER_SIZES.map((ml) => (
-            <button key={ml} type="button" aria-label={t('water.add', { n: ml })} onClick={() => void addWater(today, ml)} className="rounded-full bg-accent-soft px-4 py-2 text-sm tabular-nums text-accent active:scale-95">
-              +{ml} ml
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
+            <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.min(100, (day.fluids.total / plan.fluid.ml) * 100)}%` }} />
+          </div>
+          <p className="mt-2 text-xs leading-relaxed tabular-nums text-muted">{day.fluids.total > 0 ? t('water.split', { w: day.fluids.water, d: day.fluids.drinks }) : t('water.cups', { n: Math.round(plan.fluid.ml / CUP_ML) })}</p>
+          <div className="mt-auto flex gap-2 pt-3">
+            {WATER_SIZES.map((ml) => (
+              <button key={ml} type="button" aria-label={t('water.add', { n: ml })} onClick={() => void addWater(today, ml)} className="flex-1 rounded-full bg-accent-soft py-2 text-sm tabular-nums text-accent active:scale-95">
+                +{ml}
+              </button>
+            ))}
+          </div>
+          <form onSubmit={addCustomWater} className="mt-2 flex items-center gap-2">
+            {/* The unit is the placeholder, not a label beside the field: on a 320 px phone that leaves room for four digits. */}
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              enterKeyHint="done"
+              placeholder="ml"
+              aria-label={t('water.custom')}
+              value={customWater}
+              onChange={(e) => {
+                const n = Math.min(WATER_MAX, Number(e.target.value.replace(/\D/g, '').slice(0, 5)));
+                setCustomWater(n > 0 ? String(n) : '');
+              }}
+              className="h-9 min-w-0 flex-1 rounded-full bg-bg px-2 text-center tabular-nums outline-none placeholder:text-sm placeholder:text-muted"
+            />
+            <button type="submit" disabled={!customOk} aria-label={t('water.addCustom')} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent active:scale-95 disabled:opacity-40">
+              <PlusIcon width={18} height={18} />
             </button>
-          ))}
-          {day.waters.length > 0 && (
-            <button type="button" onClick={() => void undoWater(today)} className="ml-auto px-2 py-2 text-sm text-muted">
-              {t('water.undo')}
+          </form>
+          {lastWater && (
+            <button type="button" onClick={() => void undoWater(today)} className="-mb-2 self-end py-2 text-xs tabular-nums text-muted">
+              {t('water.undo', { n: lastWater.ml })}
             </button>
           )}
-        </div>
-      </section>
+        </section>
 
-      <section className="mt-4 rounded-3xl bg-card px-5 py-4">
-        <h2 className="font-medium">{t('today.mood')}</h2>
-        <p className="text-xs text-muted">{t('today.moodHint')}</p>
-        <div className="mt-2 flex justify-between">
-          {MOODS.map((m) => (
-            <button
-              key={m.value}
-              type="button"
-              aria-label={t(`mood.${m.value}`)}
-              onClick={() => {
-                void addNote(today, m.value).then((id) => {
-                  setFreshNoteId(id);
-                  setDraft({ id, text: '' });
-                });
-              }}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-bg text-2xl active:scale-95"
-            >
-              {m.emoji}
-            </button>
-          ))}
-        </div>
-        {notes.length > 0 && (
-          <ul className="mt-3 space-y-2">
+        <section className="flex flex-col rounded-3xl bg-card p-4">
+          <h2 className="font-medium">{t('today.mood')}</h2>
+          <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+            {MOODS.map((m) => (
+              <button
+                key={m.value}
+                type="button"
+                aria-label={t(`mood.${m.value}`)}
+                onClick={() => {
+                  void addNote(today, m.value).then((id) => {
+                    setFreshNoteId(id);
+                    setDraft({ id, text: '' });
+                  });
+                }}
+                className="flex h-11 basis-[29%] items-center justify-center rounded-full bg-bg text-2xl active:scale-95"
+              >
+                {m.emoji}
+              </button>
+            ))}
+          </div>
+          <p className="mt-auto pt-3 text-xs leading-relaxed text-muted">{t('today.moodHint')}</p>
+        </section>
+      </div>
+
+      {notes.length > 0 && (
+        <section className="mt-3 rounded-3xl bg-card px-5 py-4">
+          <ul className="space-y-2">
             {notes.map((n) => {
               const editing = draft?.id === n.id;
               return (
@@ -310,9 +351,9 @@ export default function Today({ onPick, onText, onEdit, onOpenSettings }: Props)
               );
             })}
           </ul>
-        )}
-        {anyRough && <p className="mt-2 text-xs leading-relaxed text-muted">{t(mode === 'health' ? 'today.moodCareHealth' : 'today.moodCare')}</p>}
-      </section>
+          {anyRough && <p className="mt-2 text-xs leading-relaxed text-muted">{t(mode === 'health' ? 'today.moodCareHealth' : 'today.moodCare')}</p>}
+        </section>
+      )}
 
       <section className="mt-4 rounded-3xl bg-card px-5 py-4">
         <div className="flex items-baseline justify-between">

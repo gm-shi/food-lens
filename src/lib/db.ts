@@ -11,6 +11,12 @@ export interface FoodItem extends Nutrients {
   grams: number;
   /** Absent means grams */
   unit?: AmountUnit;
+  /**
+   * Whether a liquid is something that is drunk (water, tea, milk, juice, a soup served to be drunk) and so counts
+   * as fluid, as opposed to one that is not (a hot pot soup base, a sauce). Set by the analysis or by the user.
+   * Absent on items logged before it existed: `isDrink` in targets.ts then goes by the name.
+   */
+  drink?: boolean;
   confidence: Confidence;
 }
 

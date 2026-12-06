@@ -5,11 +5,12 @@ import { db, localDateKey, type AmountUnit, type FoodItem, type Meal } from '../
 import { hasSubstance, rescale, totals } from '../lib/nutrition';
 import { fmt, lacksLaterNutrients } from '../lib/nutrients';
 import { usePlan } from '../lib/hooks';
+import { isDrink } from '../lib/targets';
 import { useEnergy } from '../lib/energy';
 import { gdmActive, gdmLimit, updateSettings, useSettings } from '../lib/settings';
 import { useT } from '../i18n';
 import { dayLabel, timeKey, timeLabel, timestampOf } from '../lib/date';
-import { AlertIcon, MinusIcon, PlusIcon, XIcon } from '../components/Icons';
+import { AlertIcon, CheckIcon, MinusIcon, PlusIcon, XIcon } from '../components/Icons';
 
 /**
  * A new meal may name the day it is for (adding to an earlier day from History); the default is today.
@@ -148,6 +149,13 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
       const { unit: _old, ...rest } = it;
       return unit === 'ml' ? { ...rest, unit } : rest;
     };
+    setPhase({ ...phase, items: phase.items.map(patch), basis: phase.basis.map(patch) });
+  }
+
+  /** Say whether a liquid is something that is drunk and so counts as fluid; the estimate's own answer can be wrong either way. */
+  function setDrink(idx: number, drink: boolean) {
+    if (phase.kind !== 'result') return;
+    const patch = (it: FoodItem, i: number): FoodItem => (i === idx ? { ...it, drink } : it);
     setPhase({ ...phase, items: phase.items.map(patch), basis: phase.basis.map(patch) });
   }
 
@@ -357,6 +365,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
             <ul className="mt-4 space-y-2">
               {phase.items.map((it, idx) => {
                 const isBusy = busy.has(idx);
+                const drunk = isDrink(it);
                 return (
                   <li key={idx} className="rounded-2xl bg-card p-3">
                     <div className="flex items-start justify-between gap-3">
@@ -394,7 +403,7 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
                         {energy.fmt(it.energy)} <span className="text-xs text-muted">{t(energy.labelKey)}</span>
                       </p>
                     </div>
-                    <div className="mt-2 flex items-center justify-between">
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-y-1">
                       <div className="flex items-center rounded-full bg-bg">
                         <button type="button" aria-label={t('analyze.less')} disabled={isBusy} onClick={() => setGrams(idx, it.grams - 10)} className="p-3 text-muted disabled:opacity-40">
                           <MinusIcon width={18} height={18} />
@@ -426,9 +435,26 @@ export default function Analyze({ input, onClose }: { input: MealInput; onClose:
                           <PlusIcon width={18} height={18} />
                         </button>
                       </div>
-                      <button type="button" aria-label={t('analyze.remove', { name: it.name })} disabled={busy.size > 0} onClick={() => removeItem(idx)} className="p-3 text-muted disabled:opacity-40">
-                        <XIcon width={16} height={16} />
-                      </button>
+                      <div className="ml-auto flex items-center">
+                        {it.unit === 'ml' && (
+                          <button
+                            type="button"
+                            aria-label={t('analyze.drinkHint')}
+                            aria-pressed={drunk}
+                            disabled={isBusy}
+                            onClick={() => setDrink(idx, !drunk)}
+                            className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-xs disabled:opacity-40 ${drunk ? 'bg-accent-soft text-accent' : 'bg-bg text-muted'}`}
+                          >
+                            <span className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${drunk ? 'border-accent bg-accent text-on-accent' : 'border-line'}`}>
+                              {drunk && <CheckIcon width={10} height={10} strokeWidth={3} />}
+                            </span>
+                            {t('analyze.drink')}
+                          </button>
+                        )}
+                        <button type="button" aria-label={t('analyze.remove', { name: it.name })} disabled={busy.size > 0} onClick={() => removeItem(idx)} className="p-3 text-muted disabled:opacity-40">
+                          <XIcon width={16} height={16} />
+                        </button>
+                      </div>
                     </div>
                   </li>
                 );
