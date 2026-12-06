@@ -3,7 +3,7 @@ import { useT } from '../i18n';
 import { PhotoIcon } from './Icons';
 
 /**
- * Bottom sheet for logging a meal: a choice between a photo and a typed description, or the
+ * Bottom sheet for logging a meal: a choice between photos and a typed description, or the
  * description alone when `initialMode` is "text". The caller decides which day the meal goes to.
  * Pass `draft` and `onDraftChange` to keep the typed text alive while the sheet is closed.
  */
@@ -21,7 +21,8 @@ export default function AddMealSheet({
   draft?: string;
   onDraftChange?: (text: string) => void;
   onClose: () => void;
-  onPick?: (file: File) => void;
+  /** One photo or several picked together */
+  onPick?: (files: File[]) => void;
   onText: (text: string) => void;
 }) {
   const t = useT();
@@ -32,11 +33,11 @@ export default function AddMealSheet({
   const pickRef = useRef<HTMLInputElement>(null);
 
   function handle(e: ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (!f) return;
+    if (!files.length) return;
     onClose();
-    onPick?.(f);
+    onPick?.(files);
   }
 
   return (
@@ -82,7 +83,7 @@ export default function AddMealSheet({
             </div>
           </>
         )}
-        {onPick && <input ref={pickRef} type="file" accept="image/*" onChange={handle} hidden />}
+        {onPick && <input ref={pickRef} type="file" accept="image/*" multiple onChange={handle} hidden />}
       </div>
     </div>
   );

@@ -19,7 +19,7 @@ function monthKey(d: Date): string {
 interface Props {
   onEdit: (meal: Meal) => void;
   /** Log a photo or a description to the given day */
-  onPick: (file: File, date: string) => void;
+  onPick: (files: File[], date: string) => void;
   onText: (text: string, date: string) => void;
   /** Opens the calendar on that day (used after a meal is saved to an earlier day) */
   focusDate?: string | null;

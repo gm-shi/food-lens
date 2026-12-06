@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, type Meal, type Note, type Supplement, type SupplementLog, type WeightEntry } from '../lib/db';
+import { db, type Meal, type Note, type Supplement, type SupplementLog, type WaterEntry, type WeightEntry } from '../lib/db';
 import { ApiError, cleanItem, scanLabel } from '../lib/api';
 import { prepareImage } from '../lib/image';
 import { clearRecs } from '../lib/recs';
@@ -16,6 +16,7 @@ import {
   MODES,
   PROVIDERS,
   isSectionOpen,
+  setFluidOverride,
   setOverride,
   setSectionOpen,
   updateSettings,
@@ -49,6 +50,9 @@ interface Backup {
   mode?: Mode;
   goal?: Goal;
   healthOverrides?: Partial<Record<NutrientKey, number>>;
+  /** Water-button entries (absent in backups made before the water log) */
+  waters?: Omit<WaterEntry, 'id'>[];
+  fluidOverrides?: Partial<Record<Mode, number>>;
   /** v3 backups: one note per day */
   dayNotes?: { date: string; mood: number; text: string; ts: number }[];
   notes?: Omit<Note, 'id'>[];
@@ -101,6 +105,8 @@ export default function Settings() {
       mode: s.mode,
       goal: s.goal,
       healthOverrides: s.healthOverrides,
+      waters: (await db.waters.orderBy('ts').toArray()).map(({ id: _id, ...rest }) => rest),
+      fluidOverrides: s.fluidOverrides,
       notes: (await db.notes.orderBy('ts').toArray()).map(({ id: _id, ...rest }) => rest),
     };
     const blob = new Blob([JSON.stringify(backup)], { type: 'application/json' });
@@ -122,7 +128,15 @@ export default function Settings() {
       const data = JSON.parse(await f.text()) as Partial<Backup>;
       if (data.app !== 'food-lens' || !Array.isArray(data.meals)) throw new Error('bad');
       let added = 0;
-      await db.transaction('rw', db.meals, db.weights, db.supplements, db.supplementLogs, db.notes, async () => {
+      await db.transaction('rw', [db.meals, db.weights, db.supplements, db.supplementLogs, db.notes, db.waters], async () => {
+        // Water entries are told apart by day and timestamp, like notes.
+        const haveWater = new Set((await db.waters.toArray()).map((w) => `${w.date}|${w.ts}`));
+        for (const w of data.waters ?? []) {
+          if (!w || typeof w.date !== 'string' || typeof w.ts !== 'number' || typeof w.ml !== 'number' || !(w.ml > 0) || haveWater.has(`${w.date}|${w.ts}`)) continue;
+          haveWater.add(`${w.date}|${w.ts}`);
+          await db.waters.add({ date: w.date, ts: w.ts, ml: Math.round(w.ml) });
+          added++;
+        }
         const have = new Set<number>((await db.meals.orderBy('ts').keys()) as number[]);
         const fresh: Omit<Meal, 'id'>[] = [];
         for (const m of data.meals ?? []) {
@@ -188,6 +202,14 @@ export default function Settings() {
         }
         patch.healthOverrides = merged;
       }
+      if (data.fluidOverrides && typeof data.fluidOverrides === 'object') {
+        const merged = { ...s.fluidOverrides };
+        for (const m of MODES) {
+          const v = data.fluidOverrides[m];
+          if (merged[m] === undefined && typeof v === 'number' && Number.isFinite(v) && v > 0) merged[m] = Math.round(v);
+        }
+        patch.fluidOverrides = merged;
+      }
       if (data.overrides && typeof data.overrides === 'object') {
         const merged = { ...s.overrides };
         for (const [k, v] of Object.entries(data.overrides)) {
@@ -212,11 +234,12 @@ export default function Settings() {
 
   async function clearAll() {
     if (!confirm(t('settings.clearConfirm'))) return;
-    await db.transaction('rw', db.meals, db.weights, db.supplementLogs, db.notes, async () => {
+    await db.transaction('rw', [db.meals, db.weights, db.supplementLogs, db.notes, db.waters], async () => {
       await db.meals.clear();
       await db.weights.clear();
       await db.supplementLogs.clear();
       await db.notes.clear();
+      await db.waters.clear();
     });
     clearRecs();
     clearWeekly();
@@ -396,6 +419,22 @@ export default function Settings() {
               </Row>
             );
           })}
+          <Row label={t('settings.fluids')} hint={plan.fluid.overridden ? t('settings.reset') : undefined} onHint={plan.fluid.overridden ? () => setFluidOverride(undefined) : undefined}>
+            <label className="flex items-baseline gap-1">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                value={plan.fluid.ml}
+                onChange={(e) => {
+                  if (e.target.value !== '' && Number(e.target.value) > 0) setFluidOverride(Number(e.target.value));
+                }}
+                onFocus={(e) => e.target.select()}
+                className={`${input} w-20 ${plan.fluid.overridden ? 'text-accent' : ''}`}
+              />
+              <span className="text-xs text-muted">ml</span>
+            </label>
+          </Row>
         </section>
       </Section>
 

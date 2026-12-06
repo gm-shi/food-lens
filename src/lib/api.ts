@@ -51,7 +51,17 @@ async function post(path: string, passcode: string, body: object): Promise<unkno
   }
 }
 
-export type MealSource = { kind: 'photo'; base64: string; mediaType: string } | { kind: 'text'; text: string };
+/** One prepared photo as it is sent to the Worker. */
+export interface PhotoPayload {
+  base64: string;
+  mediaType: string;
+}
+
+/** `photos` is several pictures of ONE meal, analysed together. */
+export type MealSource = ({ kind: 'photo' } & PhotoPayload) | { kind: 'photos'; images: PhotoPayload[] } | { kind: 'text'; text: string };
+
+/** The most photos one pick may hold, for one meal or as separate meals. */
+export const MAX_PHOTOS = 10;
 
 export interface AnalyzeInput {
   source: MealSource;
@@ -66,6 +76,12 @@ export async function analyzeMeal(input: AnalyzeInput): Promise<Analysis> {
   if (input.source.kind === 'photo') {
     body.image = input.source.base64;
     body.mediaType = input.source.mediaType;
+  } else if (input.source.kind === 'photos') {
+    const images = input.source.images.slice(0, MAX_PHOTOS);
+    body.images = images.map((i) => ({ image: i.base64, mediaType: i.mediaType }));
+    // A Worker from before several photos were supported reads only `image`, and so still analyses the first one.
+    body.image = images[0]?.base64;
+    body.mediaType = images[0]?.mediaType;
   } else {
     body.text = input.source.text;
   }
@@ -133,6 +149,8 @@ export interface RecommendInput {
   mood: number | null;
   moodText: string;
   gdm: { mainCarbs: number; snackCarbs: number } | null;
+  /** Fluids drunk so far today and the daily figure, in mL */
+  fluids: { ml: number; target: number } | null;
 }
 
 export interface Recommendation {
@@ -180,6 +198,8 @@ export interface WeeklyInput {
   moodNotes: string[];
   warnings: string[];
   gdm: { mainCarbs: number; snackCarbs: number } | null;
+  /** Average daily fluids on days with a record and the daily figure, in mL */
+  fluids: { avg: number; target: number } | null;
 }
 
 export interface WeeklyResult {
@@ -242,7 +262,8 @@ export function cleanItem(x: unknown): FoodItem {
 
 function sanitize(raw: unknown): Analysis {
   const r = (raw ?? {}) as Record<string, unknown>;
-  const list = Array.isArray(r.items) ? r.items.slice(0, 20) : [];
+  // Room for a table shot in several photos; the cap only guards against a runaway answer.
+  const list = Array.isArray(r.items) ? r.items.slice(0, 40) : [];
   const items = list.map(cleanItem);
   const warnings = Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string').map((w) => w.slice(0, 200)).slice(0, 4) : [];
   return { is_food: Boolean(r.is_food) && items.length > 0, summary: String(r.summary ?? '').slice(0, 120), items, warnings };

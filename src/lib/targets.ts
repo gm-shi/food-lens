@@ -1,8 +1,9 @@
 import { KJ_PER_KCAL } from './energy';
 import { NUTRIENTS, type NutrientKey } from './nutrients';
-import { ENERGY_ADD_MJ, KCAL_PER_MJ, NRV, PAL, SCHOFIELD_WOMEN, T1_GAIN, WEIGHT_GAIN, type GainBand } from './nrv';
+import { ENERGY_ADD_MJ, KCAL_PER_MJ, NRV, PAL, PREGNANCY_FLUIDS_ML, SCHOFIELD_WOMEN, T1_GAIN, WEIGHT_GAIN, type GainBand } from './nrv';
 import {
   BMI_HEALTHY,
+  FLUIDS_ML,
   GAIN_SURPLUS_KJ,
   GOAL_PROTEIN_PER_KG,
   HEALTH_PAL,
@@ -17,7 +18,7 @@ import {
   healthNrv,
   type HealthNrv,
 } from './nrvHealth';
-import type { Activity, Goal, Profile, Sex } from './settings';
+import type { Activity, Goal, Profile, Settings, Sex } from './settings';
 
 export type Trimester = 1 | 2 | 3;
 
@@ -251,4 +252,32 @@ export function healthTargets(p: HealthPerson, overrides: Partial<Record<Nutrien
 export function healthyKg(heightCm: number): { min: number; max: number } {
   const m2 = (heightCm / 100) ** 2;
   return { min: BMI_HEALTHY.min * m2, max: BMI_HEALTHY.max * m2 };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Fluids: plain water plus every other drink, against the NRV adequate intake for fluids.
+
+export interface FluidTarget {
+  /** mL/day */
+  ml: number;
+  overridden: boolean;
+}
+
+/**
+ * The daily fluids figure for the mode in use: 2.3 L in pregnancy, 2.6 L for men and 2.1 L for women otherwise
+ * (the higher one until the sex is known), unless the user set their own.
+ */
+export function fluidTarget(s: Pick<Settings, 'mode' | 'profile' | 'fluidOverrides'>): FluidTarget {
+  const own = s.fluidOverrides[s.mode];
+  if (own !== undefined && own > 0) return { ml: own, overridden: true };
+  if (s.mode === 'pregnancy') return { ml: PREGNANCY_FLUIDS_ML, overridden: false };
+  const sex = s.profile?.sex;
+  return { ml: sex ? FLUIDS_ML[sex] : Math.max(FLUIDS_ML.male, FLUIDS_ML.female), overridden: false };
+}
+
+/** Millilitres of drink among logged foods: every item measured in mL (water, milk, tea, coffee, juice, soup). */
+export function drinksMl(items: { grams: number; unit?: 'g' | 'ml' }[]): number {
+  let ml = 0;
+  for (const i of items) if (i.unit === 'ml' && i.grams > 0) ml += i.grams;
+  return Math.round(ml);
 }

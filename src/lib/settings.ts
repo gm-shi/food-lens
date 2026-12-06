@@ -83,6 +83,8 @@ export interface Settings {
   energyUnit: EnergyUnit | null;
   /** Per-nutrient daily target overrides in health mode, kept apart so a pregnancy dose never carries over */
   healthOverrides: Partial<Record<NutrientKey, number>>;
+  /** Daily fluids target in mL when the user (or their doctor) set their own, one per mode */
+  fluidOverrides: Partial<Record<Mode, number>>;
 }
 
 /** The unit energy is shown in. Meals always store kcal. */
@@ -117,6 +119,7 @@ function defaults(): Settings {
     goal: 'maintain',
     energyUnit: null,
     healthOverrides: {},
+    fluidOverrides: {},
   };
 }
 
@@ -132,6 +135,7 @@ function load(): Settings {
       ...saved,
       overrides: { ...(saved.overrides ?? {}) },
       healthOverrides: { ...(saved.healthOverrides ?? {}) },
+      fluidOverrides: { ...(saved.fluidOverrides ?? {}) },
       gdm: { ...g, mainCarbs: g.mainCarbs || GDM_DEFAULTS.mainCarbs, snackCarbs: g.snackCarbs || GDM_DEFAULTS.snackCarbs },
     };
     if (s.profile && (typeof s.profile.dueDate !== 'string' || !Number.isFinite(s.profile.heightCm))) s.profile = null;
@@ -169,6 +173,14 @@ export function setOverride(key: NutrientKey, value: number | undefined): void {
   if (value === undefined || !Number.isFinite(value)) delete overrides[key];
   else overrides[key] = value;
   updateSettings(current.mode === 'health' ? { healthOverrides: overrides } : { overrides });
+}
+
+/** Set or clear the daily fluids target for the mode in use. */
+export function setFluidOverride(value: number | undefined): void {
+  const fluidOverrides = { ...current.fluidOverrides };
+  if (value === undefined || !Number.isFinite(value) || value <= 0) delete fluidOverrides[current.mode];
+  else fluidOverrides[current.mode] = Math.round(value);
+  updateSettings({ fluidOverrides });
 }
 
 function subscribe(l: () => void): () => void {
